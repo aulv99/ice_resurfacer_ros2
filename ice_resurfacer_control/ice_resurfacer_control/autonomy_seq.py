@@ -753,7 +753,6 @@ class ZamboniMasterNode(Node):
                 self.cmd_vel_pub.publish(Twist())
                 # self.set_conditioner_position(-0.2) 
                 self.get_logger().info('Jäänajo valmis. Ajetaan pois jäältä')
-                self.set_and_publish_state('PHASE_3A')
                 self.start_exit_maneuver_3a()
                 return
 
@@ -811,7 +810,6 @@ class ZamboniMasterNode(Node):
             else:
                 self.cmd_vel_pub.publish(Twist())
                 self.get_logger().info(f'Peruutettu pois lumikasalta. Ajetaan talliin')
-                self.set_and_publish_state('PHASE_3D')
                 self.start_exit_maneuver_3d()
             return
 
@@ -962,6 +960,7 @@ class ZamboniMasterNode(Node):
     # ============================================================
     def start_exit_maneuver_3a(self):
         self.get_logger().info('Vaihe 3A. Ajetaan ulos jäältä')
+        self.set_and_publish_state('PHASE_3A')
 
         target_x = -34.5
         target_y = -10.25
@@ -1065,6 +1064,7 @@ class ZamboniMasterNode(Node):
     # ============================================================
     def start_exit_maneuver_3d(self):
         self.get_logger().info('Vaihe 3D. Ajetaan takaisin talliin')
+        self.set_and_publish_state('PHASE_3D')
 
         target_x = -34.5
         target_y = -10.25
