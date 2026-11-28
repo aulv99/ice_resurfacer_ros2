@@ -28,11 +28,15 @@ SAFETY_MARGIN = 0.10
 POINT_SPACING = 0.10
 
 # --- THE SPEED PROFILES ---
-WALL_STRAIGHT_SPEED = 1.5
+WALL_STRAIGHT_SPEED = 1.75 # 1.5
 WALL_CORNER_SPEED = 1.0
-SWEEP_STRAIGHT_SPEED = 2.0
+SWEEP_STRAIGHT_SPEED = 2.25
 SWEEP_CORNER_SPEED = 1.5
 STAGING_SPEED = 0.5
+CAUTION_SPEED = 0.5 
+
+MAX_LINEAR_ACCEL = 0.25   # m/s^2 (gentle acceleration on low-friction ice)
+MAX_LINEAR_DECEL = 0.25   # m/s^2 (smooth braking into corners & CAUTION zone)
 
 # ============================================================
 # GEOMETRY HELPERS 
@@ -405,6 +409,8 @@ class ZamboniMasterNode(Node):
         self.nav_goal_handle = None
         self.delay_timer = None
         self.current_path_index = 0
+        self.current_cmd_v = 0.0
+        self.last_cmd_time = None
         self.path_x = []
         self.path_y = []
         self.path_v = []
@@ -551,6 +557,13 @@ class ZamboniMasterNode(Node):
             response.message = "Ei voida jatkaa. Sekvenssi ei ole PAUSED-tilassa"
             return response
 
+        # Safety interlock: block resume if an obstacle is still in the STOP zone
+        if self.current_safety_status == 'STOP':
+            self.get_logger().warn("Jatkaminen estetty: Este on edelleen edessä!")
+            response.success = False
+            response.message = "Este edelleen edessä. Poista este ennen jatkamista."
+            return response
+
         restored_state = self.previous_mission_state
         self.previous_mission_state = None
 
@@ -575,6 +588,9 @@ class ZamboniMasterNode(Node):
         return response
 
     def publish_zero_velocity(self):
+        self.current_cmd_v = 0.0
+        self.last_cmd_time = None
+
         stop_msg = Twist()
 
         # command zero velocity
@@ -593,6 +609,8 @@ class ZamboniMasterNode(Node):
             self.previous_mission_state = self.mission_state
             self.set_and_publish_state('PAUSED')
             self.publish_zero_velocity()
+        elif msg.data == 'CAUTION' and self.mission_state == 'PHASE_2':
+            self.get_logger().warn("Este varoitusalueella. Hidastetaan.")
 
     def coverage_reset(self):
         # Coverage tracker reset
@@ -662,6 +680,14 @@ class ZamboniMasterNode(Node):
         if self.mission_state == 'PHASE_2':
             # Ask TF2 for the robot position in the MAP frame 
             # This is to ensure that the static plan will be w.r.t to the map frame
+
+            if self.current_safety_status == 'STOP':
+                self.get_logger().error("Turvalukko: Este edessä. Pysäytetään.")
+                self.previous_mission_state = self.mission_state
+                self.set_and_publish_state('PAUSED')
+                self.publish_zero_velocity()
+                return
+
             try: 
                 t = self.tf_buffer.lookup_transform(
                     'map',
@@ -772,14 +798,33 @@ class ZamboniMasterNode(Node):
 
             target_x = self.path_x[lookahead_idx]
             target_y = self.path_y[lookahead_idx]
-            target_v = self.path_v[self.current_path_index] 
+            desired_v = self.path_v[self.current_path_index]
+
+            # Pre-brake when an obstacle enters the CAUTION zone
+            if self.current_safety_status == 'CAUTION':
+                desired_v = min(desired_v, CAUTION_SPEED)
+
+            # Linear acceleration / deceleration ramp (uses ROS sim clock)
+            now = self.get_clock().now()
+            if self.last_cmd_time is None:
+                dt = 0.0
+            else:
+                dt = (now - self.last_cmd_time).nanoseconds / 1e9
+                if dt < 0.0 or dt > 0.5:
+                    dt = 0.0
+            self.last_cmd_time = now
+
+            if desired_v > self.current_cmd_v:
+                self.current_cmd_v = min(desired_v, self.current_cmd_v + MAX_LINEAR_ACCEL * dt)
+            elif desired_v < self.current_cmd_v:
+                self.current_cmd_v = max(desired_v, self.current_cmd_v - MAX_LINEAR_DECEL * dt)
 
             alpha = math.atan2(target_y - ry, target_x - rx) - ryaw
             alpha = math.atan2(math.sin(alpha), math.cos(alpha)) 
 
             
             curvature = (2.0 * math.sin(alpha)) / lookahead_dist
-            angular_velocity = target_v * curvature
+            angular_velocity = self.current_cmd_v * curvature
 
             # Dynamic curvature calculation NOT IN USE
             # Calculating steering with actual velocity
@@ -787,7 +832,7 @@ class ZamboniMasterNode(Node):
             # angular_velocity = calc_v * curvature
 
             twist = Twist()
-            twist.linear.x = float(target_v)
+            twist.linear.x = float(self.current_cmd_v)
             twist.angular.z = float(angular_velocity)
             self.cmd_vel_pub.publish(twist)
             return
@@ -951,6 +996,8 @@ class ZamboniMasterNode(Node):
         self.path_y = np.array(py)
         self.path_v = np.array(pv)
         self.current_path_index = 0
+        self.current_cmd_v = 0.0
+        self.last_cmd_time = None
         
         # This unlocks the odom_callback's Phase 2 block!
         self.set_and_publish_state('PHASE_2')

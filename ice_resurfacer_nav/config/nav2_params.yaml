@@ -216,10 +216,10 @@ amcl:
     use_sim_tim: True
     # odometry noise model
     robot_model_type: "nav2_amcl::DifferentialMotionModel"
-    alpha1: 0.2 # Rotation from rotation
-    alpha2: 0.05 # Rotation from translation
-    alpha3: 0.1 # Translation from translation
-    alpha4: 0.35 # Translation from rotation
+    alpha1: 0.25 # Rotation from rotation
+    alpha2: 0.1 # Rotation from translation
+    alpha3: 0.15 # Translation from translation
+    alpha4: 0.4 # Translation from rotation
     alpha5: 0.2 # Translation noise (Only omni-models)
 
     # frames
@@ -228,13 +228,13 @@ amcl:
     odom_frame_id: "odom"
 
     # laser settings
-    laser_likelihood_max_dist: 2.0
+    laser_likelihood_max_dist: 3.0 # 2.0
     laser_max_range: 100.0
     laser_min_range: 0.4
     laser_model_type: "likelihood_field"
     max_beams: 360
 
-    max_particles: 2500 # Defalt 2000
+    max_particles: 2750 # Defalt 2000
     min_particles: 750 # Default 500
     pf_err: 0.05
     pf_z: 0.99
