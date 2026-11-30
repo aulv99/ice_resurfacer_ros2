@@ -19,8 +19,8 @@ from tf2_ros import TransformException
 # ============================================================
 # RINK & ZAMBONI PARAMETERS
 # ============================================================
-RINK_LENGTH = 60.0
-RINK_WIDTH = 30.0
+RINK_LENGTH = 59.99
+RINK_WIDTH = 29.99
 CORNER_RADIUS = 8.5
 CONDITIONER_WIDTH = 2.13
 LANE_SPACING = 1.9          
@@ -28,7 +28,7 @@ SAFETY_MARGIN = 0.10
 POINT_SPACING = 0.10
 
 # --- THE SPEED PROFILES ---
-WALL_STRAIGHT_SPEED = 1.75 # 1.5
+WALL_STRAIGHT_SPEED = 1.25 # 1.5
 WALL_CORNER_SPEED = 1.0
 SWEEP_STRAIGHT_SPEED = 2.25
 SWEEP_CORNER_SPEED = 1.5
@@ -36,7 +36,7 @@ STAGING_SPEED = 0.5
 CAUTION_SPEED = 0.5 
 
 MAX_LINEAR_ACCEL = 0.25   # m/s^2 (gentle acceleration on low-friction ice)
-MAX_LINEAR_DECEL = 0.25   # m/s^2 (smooth braking into corners & CAUTION zone)
+MAX_LINEAR_DECEL = 0.8   # m/s^2 (smooth braking into corners & CAUTION zone)
 
 # ============================================================
 # GEOMETRY HELPERS 
@@ -238,8 +238,8 @@ def generate_full_wall_lap_bottom(offset_straight, offset_corner, start_x, end_x
 def generate_zamboni_path():
     px, py, pv = [], [], []
 
-    margin_straight = 0.10  # 0.03
-    margin_corner = 0.10  # 0.06
+    margin_straight = 0.05  # 0.03
+    margin_corner = 0.05  # 0.06
     first_offset_straight = CONDITIONER_WIDTH/2 + margin_straight
     first_offset_corner = CONDITIONER_WIDTH/2 + margin_corner
 
@@ -428,6 +428,14 @@ class ZamboniMasterNode(Node):
             self.safety_status_callback,
             10
         )
+        self.vision_safety_sub = self.create_subscription(
+            String,
+            '/vision_safety',
+            self.vision_safety_callback,
+            10
+        )
+        self.lidar_safety_status = 'CLEAR'
+        self.vision_safety_status = 'CLEAR'
         self.current_safety_status = 'CLEAR'
 
     # start_callback is the service trigger for UI start sequence command
@@ -601,16 +609,38 @@ class ZamboniMasterNode(Node):
         self.get_logger().info("Jääkone pysäytetty")
 
     def safety_status_callback(self, msg):
-        self.current_safety_status = msg.data
+        self.lidar_safety_status = msg.data
+        self._update_combined_safety_status()
 
-        if msg.data == 'STOP' and self.mission_state == 'PHASE_2':
-            self.get_logger().error("Este havaittu. Automaattinen pysäytys")
+    def vision_safety_callback(self, msg):
+        self.vision_safety_status = msg.data
+        self._update_combined_safety_status()
 
+    def _update_combined_safety_status(self):
+        severity = {'CLEAR': 0, 'CAUTION': 1, 'STOP': 2}
+        prev_status = self.current_safety_status
+
+        if severity.get(self.vision_safety_status, 0) > severity.get(self.lidar_safety_status, 0):
+            new_status = self.vision_safety_status
+        else:
+            new_status = self.lidar_safety_status
+
+        self.current_safety_status = new_status
+
+        if new_status == prev_status:
+            return
+
+        if new_status == 'STOP' and self.mission_state == 'PHASE_2':
+            self.get_logger().error(
+                f"Este havaittu (LiDAR: {self.lidar_safety_status}, YOLO: {self.vision_safety_status}). Automaattinen pysäytys"
+            )
             self.previous_mission_state = self.mission_state
             self.set_and_publish_state('PAUSED')
             self.publish_zero_velocity()
-        elif msg.data == 'CAUTION' and self.mission_state == 'PHASE_2':
-            self.get_logger().warn("Este varoitusalueella. Hidastetaan.")
+        elif new_status == 'CAUTION' and self.mission_state == 'PHASE_2':
+            self.get_logger().warn(
+                f"Este varoitusalueella (LiDAR: {self.lidar_safety_status}, YOLO: {self.vision_safety_status}). Hidastetaan."
+            )
 
     def coverage_reset(self):
         # Coverage tracker reset
@@ -1113,7 +1143,7 @@ class ZamboniMasterNode(Node):
         self.get_logger().info('Vaihe 3D. Ajetaan takaisin talliin')
         self.set_and_publish_state('PHASE_3D')
 
-        target_x = -34.5
+        target_x = -36.5
         target_y = -10.25
         target_yaw = 0.0
 

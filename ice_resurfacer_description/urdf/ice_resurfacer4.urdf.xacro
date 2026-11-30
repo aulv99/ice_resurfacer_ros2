@@ -224,7 +224,24 @@
     <origin xyz="0.98 0 0.5" rpy="0 0 0"/> 
   </joint>
 
-  <link name="laser_link">
+  <link name="front_laser_link">
+    <visual>
+      <geometry>
+        <cylinder radius="0.05" length="0.1"/>
+      </geometry>
+      <material name="black">
+        <color rgba="0.1 0.1 0.1 1"/>
+      </material>
+    </visual>
+    <collision>
+      <geometry>
+        <cylinder radius="0.05" length="0.1"/>
+      </geometry>
+    </collision>
+    <xacro:cylinder_inertia m="1.0" r="0.05" h="0.1"/>
+  </link>
+
+  <link name="rear_laser_link">
     <visual>
       <geometry>
         <cylinder radius="0.05" length="0.1"/>
@@ -248,14 +265,21 @@
   <joint name="camera_joint" type="fixed">
     <parent link="base_link"/>
     <child link="camera_link"/>
-    <origin xyz="2.0 0.0 1.5" rpy="0 0 0"/> <!-- Positioned high on the front -->
+    <origin xyz="2.6 0.0 1.5" rpy="0 0 0"/> <!-- Positioned high on the front -->
   </joint>
 
-  <joint name="laser_joint" type="fixed">
+  <joint name="front_laser_joint" type="fixed">
     <parent link="base_link"/>
-    <child link="laser_link"/>
+    <child link="front_laser_link"/>
     <!-- Appended + 1.25 to the mathematical Z calculation -->
     <origin xyz="2.60 0 ${-(chassis_height/2) + 0.2 + 1.25}" rpy="0 0 0"/>
+  </joint>
+
+  <joint name="rear_laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="rear_laser_link"/>
+    <!-- Appended + 1.25 to the mathematical Z calculation -->
+    <origin xyz="-1.55 0 ${-(chassis_height/2) + 0.2 + 1.25 + 0.4}" rpy="0 0 3.14159"/>
   </joint>
 
   <ros2_control name="GazeboSimSystem" type="system">
@@ -423,7 +447,7 @@
       <update_rate>10.0</update_rate>
       <topic>/camera/image_raw</topic>
       <camera>
-        <horizontal_fov>1.3962634</horizontal_fov>
+        <horizontal_fov>1.7453</horizontal_fov>
         <image>
           <width>640</width>
           <height>480</height>
@@ -437,13 +461,46 @@
     </sensor>
   </gazebo>
 
-  <gazebo reference="laser_link">
-    <sensor name="lidar" type="gpu_lidar"> 
+  <gazebo reference="front_laser_link">
+    <sensor name="front_lidar" type="gpu_lidar"> 
       <always_on>true</always_on>
       <visualize>true</visualize>
       <update_rate>15</update_rate> 
-      <topic>scan</topic>
-      <gz_frame_id>laser_link</gz_frame_id>
+      <topic>scan_front</topic>
+      <gz_frame_id>front_laser_link</gz_frame_id>
+      
+      <visibility_mask>4294967294</visibility_mask> 
+
+      <ray>
+        <scan>
+          <horizontal>
+            <samples>360</samples> 
+            <resolution>1.0</resolution>
+            <min_angle>-1.57079633</min_angle> 
+            <max_angle>1.57079633</max_angle>  
+          </horizontal>
+        </scan>
+        <range>
+          <min>0.4</min> 
+          <max>70.0</max> 
+          <resolution>0.01</resolution>
+        </range>
+        <noise>
+          <type>gaussian</type>
+          <mean>0.0</mean>
+          <stddev>0.01</stddev>
+        </noise>
+      </ray>
+    </sensor>
+  </gazebo>
+
+  <gazebo reference="rear_laser_link">
+    <sensor name="rear_lidar" type="gpu_lidar"> 
+      <always_on>true</always_on>
+      <visualize>true</visualize>
+      <update_rate>15</update_rate> 
+      <topic>scan_rear</topic>
+      <gz_frame_id>rear_laser_link</gz_frame_id>
       
       <visibility_mask>4294967294</visibility_mask> 
 

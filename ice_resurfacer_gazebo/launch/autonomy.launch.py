@@ -80,7 +80,8 @@ def generate_launch_description():
         name='sensor_parameter_bridge',
         arguments=[
             '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock', 
-            '/scan@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan', 
+            '/scan_front@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan',
+            '/scan_rear@sensor_msgs/msg/LaserScan[gz.msgs.LaserScan', 
             '/imu@sensor_msgs/msg/Imu[gz.msgs.IMU'
         ],
         output='screen'

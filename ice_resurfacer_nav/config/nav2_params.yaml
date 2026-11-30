@@ -213,7 +213,7 @@ velocity_smoother:
 
 amcl:
   ros__parameters:
-    use_sim_tim: True
+    use_sim_time: True
     # odometry noise model
     robot_model_type: "nav2_amcl::DifferentialMotionModel"
     alpha1: 0.25 # Rotation from rotation
@@ -232,7 +232,7 @@ amcl:
     laser_max_range: 100.0
     laser_min_range: 0.4
     laser_model_type: "likelihood_field"
-    max_beams: 360
+    max_beams: 180
 
     max_particles: 2750 # Defalt 2000
     min_particles: 750 # Default 500

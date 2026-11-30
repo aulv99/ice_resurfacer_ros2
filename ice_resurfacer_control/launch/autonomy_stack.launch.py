@@ -34,6 +34,14 @@ def generate_launch_description():
         output='screen' 
     )
 
+    scan_merger_node = Node(
+        package='ice_resurfacer_control',
+        executable='scan_merger',
+        name='scan_merger',
+        parameters=[{'use_sim_time': True}],
+        output='screen'
+    )
+
     camera_bridge_node = Node(
         package='ros_gz_bridge',
         executable='parameter_bridge',
@@ -57,5 +65,6 @@ def generate_launch_description():
         autonomy_node,
         safety_node,
         camera_bridge_node,
-        vision_layer_node
+        vision_layer_node,
+        scan_merger_node
     ])

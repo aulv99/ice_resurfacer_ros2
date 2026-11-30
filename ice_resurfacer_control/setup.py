@@ -31,6 +31,7 @@ setup(
             'conditioner_node = ice_resurfacer_control.conditioner_manager:main',
             'drive_bridge_node = ice_resurfacer_control.drive_bridge:main',
             'obstacle_detection_node = ice_resurfacer_control.obstacle_detection:main',
+            'scan_merger = ice_resurfacer_control.scan_merger:main',
             'vision_node = ice_resurfacer_control.vision_node:main'
         ],
     },
