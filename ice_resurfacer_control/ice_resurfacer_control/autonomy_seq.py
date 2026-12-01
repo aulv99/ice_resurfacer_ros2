@@ -812,11 +812,11 @@ class ZamboniMasterNode(Node):
                 self.start_exit_maneuver_3a()
                 return
 
-            lookahead_dist = 3.5 # 2.5  # Static lookahead distance
+            # lookahead_dist = 3.5 # 2.5  # Static lookahead distance
 
             # Dynamic lookahead distance NOT IN USE
             # actual_v = msg.twist.twist.linear.x # forward velocity from EKF
-            # lookahead_dist = max(0.8, min(2.5, actual_v * 1.5))
+            lookahead_dist = max(1.6, min(2.6, self.current_cmd_v * 1.4))
 
             lookahead_idx = self.current_path_index
             

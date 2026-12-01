@@ -258,6 +258,23 @@
     <xacro:cylinder_inertia m="1.0" r="0.05" h="0.1"/>
   </link>
 
+  <link name="front_left_roller_link">
+    <visual>
+      <geometry>
+        <cylinder radius="0.08" length="0.08"/>
+      </geometry>
+      <material name="black">
+        <color rgba="0.1 0.1 0.1 1"/>
+      </material>
+    </visual>
+    <collision>
+      <geometry>
+        <cylinder radius="0.08" length="0.08"/>
+      </geometry>
+    </collision>
+    <xacro:cylinder_inertia m="1.0" r="0.08" h="0.08"/>
+  </link>
+
   <link name="camera_link">
   <!-- Visual and collision geometry for a small box -->
   </link>
@@ -280,6 +297,12 @@
     <child link="rear_laser_link"/>
     <!-- Appended + 1.25 to the mathematical Z calculation -->
     <origin xyz="-1.55 0 ${-(chassis_height/2) + 0.2 + 1.25 + 0.4}" rpy="0 0 3.14159"/>
+  </joint>
+
+  <joint name="front_left_roller_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="front_left_roller_link"/>
+    <origin xyz="2.48 0.79 0.55" rpy="0 0 0"/>
   </joint>
 
   <ros2_control name="GazeboSimSystem" type="system">
@@ -422,6 +445,8 @@
 
   <gazebo reference="conditioner_link">
     <material>Gazebo/Grey</material>
+    <mu1>0.0</mu1>
+    <mu2>0.0</mu2>
   </gazebo>
 
   <gazebo>
@@ -525,6 +550,20 @@
         </noise>
       </ray>
     </sensor>
+  </gazebo>
+
+  <gazebo reference="front_left_roller_link">
+    <visual>
+      <material>
+        <ambient>0.1 0.1 0.1 1.0</ambient>
+        <diffuse>0.1 0.1 0.1 1.0</diffuse>
+      </material>
+      <visibility_flags>1</visibility_flags>
+    </visual>
+    <mu1>0.0</mu1>
+    <mu2>0.0</mu2>
+    <kp>1000000.0</kp>
+    <kd>100.0</kd>
   </gazebo>
   
   <gazebo>

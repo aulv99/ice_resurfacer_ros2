@@ -59,6 +59,13 @@ def generate_launch_description():
         output='screen'
     )
 
+    position_error_node = Node(
+        package='ice_resurfacer_control',
+        executable='position_error',
+        name='position_error',
+        output='screen'
+    )
+
     return LaunchDescription([
         bridge_node,
         conditioner_node,
@@ -66,5 +73,6 @@ def generate_launch_description():
         safety_node,
         camera_bridge_node,
         vision_layer_node,
-        scan_merger_node
+        scan_merger_node,
+        position_error_node
     ])

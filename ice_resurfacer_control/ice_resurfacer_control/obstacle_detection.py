@@ -19,7 +19,7 @@ class ObstacleDetection(Node):
         self.caution_distance = 5.0 # slow down when obstacle 3.0 meters ahead
 
         # Rink Geometry
-        self.board_margin = 0.5
+        self.board_margin = 3.0
         self.rink_half_length = 30.0 - self.board_margin
         self.rink_half_width = 15.0 - self.board_margin
         self.corner_radius = 8.5

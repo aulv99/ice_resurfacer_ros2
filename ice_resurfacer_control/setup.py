@@ -32,7 +32,8 @@ setup(
             'drive_bridge_node = ice_resurfacer_control.drive_bridge:main',
             'obstacle_detection_node = ice_resurfacer_control.obstacle_detection:main',
             'scan_merger = ice_resurfacer_control.scan_merger:main',
-            'vision_node = ice_resurfacer_control.vision_node:main'
+            'vision_node = ice_resurfacer_control.vision_node:main',
+            'position_error = ice_resurfacer_control.position_error:main'
         ],
     },
 )
