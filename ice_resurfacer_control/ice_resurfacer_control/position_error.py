@@ -17,23 +17,13 @@ from std_msgs.msg import String
 import tf2_ros
 
 
-def yaw_from_quat(q):
-    siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
-    cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
-    return math.atan2(siny_cosp, cosy_cosp)
-
-
-def normalize_angle(angle):
-    return (angle + math.pi) % (2.0 * math.pi) - math.pi
-
-
 class PoseEvaluatorNode(Node):
     def __init__(self):
         super().__init__('position_error')
 
         self.declare_parameter('gt_topic', '/ground_truth_pose')
         self.declare_parameter('gt_msg_type', 'auto')  # 'auto', 'Odometry', or 'PoseStamped'
-        self.declare_parameter('output_dir', os.path.expanduser('~/ros2_ws'))
+        self.declare_parameter('output_dir', os.path.expanduser('~/ros2_ws/plots'))
 
         self.gt_topic = self.get_parameter('gt_topic').get_parameter_value().string_value
         self.gt_msg_type = self.get_parameter('gt_msg_type').get_parameter_value().string_value
@@ -61,10 +51,9 @@ class PoseEvaluatorNode(Node):
 
     def _reset_buffers(self):
         self.times = []
-        self.gt_x, self.gt_y, self.gt_yaw = [], [], []
-        self.est_x, self.est_y, self.est_yaw = [], [], []
+        self.gt_x, self.gt_y = [], []
+        self.est_x, self.est_y = [], []
         self.pos_errors = []
-        self.yaw_errors_deg = []
         self.start_time = None
         self.saved = False
 
@@ -107,9 +96,9 @@ class PoseEvaluatorNode(Node):
             self.recording = True
             self.get_logger().info("Aloitetaan paikannustarkkuuden arviointi...")
 
-        elif state in ('IDLE', 'STANDBY', 'DONE') and self.recording:
+        elif state in ('IDLE', 'STANDBY', 'DONE', 'COMPLETED') and self.recording:
             self.recording = False
-            self.get_logger().info(f"Tallennetaan paikannustarkkuuslokia...")
+            self.get_logger().info("Tallennetaan paikannustarkkuuslokia...")
             self.save_plot()
 
     def sample_callback(self):
@@ -128,24 +117,18 @@ class PoseEvaluatorNode(Node):
 
         gx = self.latest_gt_pose.position.x
         gy = self.latest_gt_pose.position.y
-        gyaw = yaw_from_quat(self.latest_gt_pose.orientation)
 
         ex = trans.transform.translation.x
         ey = trans.transform.translation.y
-        eyaw = yaw_from_quat(trans.transform.rotation)
 
         pos_err = math.hypot(ex - gx, ey - gy)
-        yaw_err_deg = math.degrees(normalize_angle(eyaw - gyaw))
 
         self.times.append(t)
         self.gt_x.append(gx)
         self.gt_y.append(gy)
-        self.gt_yaw.append(gyaw)
         self.est_x.append(ex)
         self.est_y.append(ey)
-        self.est_yaw.append(eyaw)
         self.pos_errors.append(pos_err)
-        self.yaw_errors_deg.append(yaw_err_deg)
 
     def save_plot(self):
         if self.saved or len(self.times) < 5:
@@ -154,62 +137,57 @@ class PoseEvaluatorNode(Node):
 
         t_arr = np.array(self.times)
         err_arr = np.array(self.pos_errors)
-        yaw_arr = np.array(self.yaw_errors_deg)
 
         rmse_pos = float(np.sqrt(np.mean(err_arr ** 2)))
         max_pos = float(np.max(err_arr))
         mean_pos = float(np.mean(err_arr))
-        rmse_yaw = float(np.sqrt(np.mean(yaw_arr ** 2)))
-        max_yaw = float(np.max(np.abs(yaw_arr)))
 
         self.get_logger().info(
-            f"Accuracy Summary -> 2D RMSE: {rmse_pos:.3f} m | Mean: {mean_pos:.3f} m | "
-            f"Max: {max_pos:.3f} m | Yaw RMSE: {rmse_yaw:.2f} deg | Max Yaw: {max_yaw:.2f} deg"
+            f"Accuracy Summary -> 2D RMSE: {rmse_pos:.3f} m | Mean: {mean_pos:.3f} m | Max: {max_pos:.3f} m"
         )
 
-        fig = plt.figure(figsize=(14, 8), dpi=150)
-        gs = fig.add_gridspec(2, 2, width_ratios=[1.3, 1.0])
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 
-        # Panel 1 (Left): 2D Trajectory Colored by Position Error
-        ax_traj = fig.add_subplot(gs[:, 0])
+        # 1. 2D Position Error vs Time
+        fig_err, ax_pos = plt.subplots(figsize=(14, 8), dpi=150)
+        ax_pos.plot(t_arr, err_arr, color='#1f77b4', linewidth=1.4, label='2D Position Error')
+        ax_pos.axhline(rmse_pos, color='r', linestyle='--', linewidth=1.2, label=f'RMSE = {rmse_pos:.3f} m')
+        ax_pos.set_title(
+            f'2D Position Error (RMSE: {rmse_pos:.3f} m | Mean: {mean_pos:.3f} m | Max: {max_pos:.3f} m)'
+        )
+        ax_pos.set_xlabel('Time (s)')
+        ax_pos.set_ylabel('Error (m)')
+        ax_pos.grid(True, alpha=0.3)
+        ax_pos.legend(loc='upper right')
+        plt.tight_layout()
+
+        err_path = os.path.join(self.output_dir, f'amcl_2d_error_{timestamp}.png')
+        fig_err.savefig(err_path)
+        plt.close(fig_err)
+
+        # 2. 2D Trajectory & Spatial Error Heatmap
+        fig_traj, ax_traj = plt.subplots(figsize=(14, 8), dpi=150)
         ax_traj.plot(self.gt_x, self.gt_y, 'k--', linewidth=1.5, label='Ground Truth')
         sc = ax_traj.scatter(
-            self.est_x, self.est_y, c=err_arr, cmap='turbo', s=12, label='AMCL Estimate'
+            self.est_x, self.est_y, c=err_arr, cmap='turbo', s=14, label='AMCL Estimate'
         )
-        cbar = plt.colorbar(sc, ax=ax_traj, fraction=0.03, pad=0.04)
+        cbar = plt.colorbar(sc, ax=ax_traj, fraction=0.025, pad=0.02)
         cbar.set_label('2D Position Error (m)')
-        ax_traj.set_title('2D Trajectory & Spatial Error Heatmap')
+        ax_traj.set_title(
+            f'2D Trajectory & Spatial Error (RMSE: {rmse_pos:.3f} m | Mean: {mean_pos:.3f} m | Max: {max_pos:.3f} m)'
+        )
         ax_traj.set_xlabel('Map X (m)')
         ax_traj.set_ylabel('Map Y (m)')
         ax_traj.axis('equal')
         ax_traj.grid(True, alpha=0.3)
         ax_traj.legend(loc='upper right')
-
-        # Panel 2 (Top Right): 2D Euclidean Error vs Time
-        ax_pos = fig.add_subplot(gs[0, 1])
-        ax_pos.plot(t_arr, err_arr, color='#1f77b4', linewidth=1.3)
-        ax_pos.axhline(rmse_pos, color='r', linestyle='--', linewidth=1.0, label=f'RMSE = {rmse_pos:.3f} m')
-        ax_pos.set_title(f'2D Position Error (RMSE: {rmse_pos:.3f} m, Max: {max_pos:.3f} m)')
-        ax_pos.set_xlabel('Time (s)')
-        ax_pos.set_ylabel('Error (m)')
-        ax_pos.grid(True, alpha=0.3)
-        ax_pos.legend(loc='upper right')
-
-        # Panel 3 (Bottom Right): Heading Error vs Time
-        ax_yaw = fig.add_subplot(gs[1, 1])
-        ax_yaw.plot(t_arr, yaw_arr, color='#ff7f0e', linewidth=1.3)
-        ax_yaw.axhline(0.0, color='k', linestyle=':', linewidth=1.0)
-        ax_yaw.set_title(f'Heading Error (RMSE: {rmse_yaw:.2f}°, Max: {max_yaw:.2f}°)')
-        ax_yaw.set_xlabel('Time (s)')
-        ax_yaw.set_ylabel('Yaw Error (deg)')
-        ax_yaw.grid(True, alpha=0.3)
-
         plt.tight_layout()
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-        out_path = os.path.join(self.output_dir, f'amcl_accuracy_{timestamp}.png')
-        fig.savefig(out_path)
-        plt.close(fig)
-        self.get_logger().info(f"Saved plot to: {out_path}")
+
+        traj_path = os.path.join(self.output_dir, f'amcl_trajectory_{timestamp}.png')
+        fig_traj.savefig(traj_path)
+        plt.close(fig_traj)
+
+        self.get_logger().info(f"Saved plots to:\n  {err_path}\n  {traj_path}")
 
 
 def main(args=None):

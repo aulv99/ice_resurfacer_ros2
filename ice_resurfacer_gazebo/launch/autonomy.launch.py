@@ -116,7 +116,7 @@ def generate_launch_description():
         executable='map_server',
         name='map_server',
         parameters=[
-            {'yaml_filename': os.path.join(pkg_ice_nav, 'maps', 'enhancedmap.yaml')},
+            {'yaml_filename': os.path.join(pkg_ice_nav, 'maps', 'rink_map_2cm.yaml')},
             {'use_sim_time': True}  # <-- Add this line
         ]
     )
