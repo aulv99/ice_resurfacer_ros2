@@ -14,13 +14,17 @@ controller_server:
     
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
-      desired_linear_vel: 1.0           # Cruising speed (m/s) (2.0)
-      lookahead_dist: 2.0              # How far ahead on the path it looks to steer (2.0)
-      min_lookahead_dist: 1.5
-      max_lookahead_dist: 4.0
+      desired_linear_vel: 0.75           # Cruising speed (m/s) (2.0)
+      allow_reversing: true
+      lookahead_dist: 1.8              # How far ahead on the path it looks to steer (2.0)
+      min_lookahead_dist: 1.3
+      max_lookahead_dist: 3.8
       lookahead_time: 1.5
       transform_tolerance: 0.1
-      use_velocity_scaled_lookahead_dist: false # true
+      use_velocity_scaled_lookahead_dist: true # true
+      use_regulated_linear_velocity_scaling: true
+      #regulated_linear_scaling_min_radius: 4.2   # Slows down automatically on tight curves
+      #regulated_linear_scaling_min_speed: 0.25
       min_approach_linear_velocity: 0.15
       approach_velocity_scaling_dist: 1.5
       use_collision_detection: false    # Stop if the costmap says a crash is imminent
@@ -189,10 +193,10 @@ planner_server:
       angle_quantization_bins: 72         # 5-degree increments
       analytic_expansion_ratio: 3.5
       analytic_expansion_max_length: 50.0
-      minimum_turning_radius: 4.25       # CRITICAL: Zamboni's physical turn limit
-      reverse_penalty: 0.0                # Discourage reversing unless necessary
-      change_penalty: 5.0                 # Penalty for changing gear
-      non_straight_penalty: 1.10          # Keep straight when possible
+      minimum_turning_radius: 4.0       # CRITICAL: Zamboni's physical turn limit
+      reverse_penalty: 1.2                # Discourage reversing unless necessary
+      change_penalty: 0.25                 # Penalty for changing gear
+      non_straight_penalty: 1.40          # Keep straight when possible
       cost_penalty: 2.0
       retrospective_penalty: 0.015
   

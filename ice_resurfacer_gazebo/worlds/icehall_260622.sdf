@@ -281,6 +281,27 @@
           </geometry>
         </collision>
 
+        <visual name="snow_pile2">
+          <geometry>
+            <mesh>
+              <uri>model://ice_resurfacer_gazebo/meshes/snowpile2.stl</uri>
+              <scale>1 1 1</scale>
+            </mesh>
+          </geometry>
+          <material>
+            <ambient>1.0 1.0 1.0 1.0</ambient>
+            <diffuse>1.0 1.0 1.0 1.0</diffuse>
+          </material>
+        </visual>
+        <collision name="snow_pile2">
+          <geometry>
+            <mesh>
+              <uri>model://ice_resurfacer_gazebo/meshes/snowpile2.stl</uri>
+              <scale>1 1 1</scale>
+            </mesh>
+          </geometry>
+        </collision>
+
       </link>
     </model>
   </world>
