@@ -87,6 +87,11 @@ class Phase3PrototypeNode(Node):
         self.declare_parameter('garage_y', -10.25)
         self.declare_parameter('garage_yaw', 0.0)
 
+        # REVERSE pose
+        self.declare_parameter('reverse_x', -46.00)
+        self.declare_parameter('reverse_y', -14.00)
+        self.declare_parameter('reverse_yaw', 0.0)
+
         self.staging_x = self.get_parameter('staging_x').value
         self.staging_y = self.get_parameter('staging_y').value
         self.staging_yaw = self.get_parameter('staging_yaw').value
@@ -115,6 +120,10 @@ class Phase3PrototypeNode(Node):
         self.garage_x = self.get_parameter('garage_x').value
         self.garage_y = self.get_parameter('garage_y').value
         self.garage_yaw = self.get_parameter('garage_yaw').value
+
+        self.reverse_x = self.get_parameter('reverse_x').value
+        self.reverse_y = self.get_parameter('reverse_y').value
+        self.reverse_yaw = self.get_parameter('reverse_yaw').value        
 
         # --- Static Map Storage ---
         self.static_wall_mask = None
@@ -438,7 +447,35 @@ class Phase3PrototypeNode(Node):
             self.unload_timer.cancel()
             self.unload_timer = None
         self.get_logger().info("Snow unloaded. Driving directly to garage...")
-        self.start_garage_park()
+        self.start_garage_reverse()
+
+    def start_garage_reverse(self):
+        self._set_state('PHASE_3C')
+        goal = NavigateToPose.Goal()
+        goal.pose.header.frame_id = 'map'
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.pose.position.x = float(self.reverse_x)
+        goal.pose.pose.position.y = float(self.reverse_y)
+        goal.pose.pose.orientation = quat_from_yaw(self.reverse_yaw)
+
+        future = self._nav_client.send_goal_async(goal)
+        future.add_done_callback(self._reverse_goal_response)
+
+
+    def _reverse_goal_response(self, future):
+        handle = future.result()
+        if not handle.accepted:
+            self.get_logger().error("reverse park goal rejected by Nav2!")
+            return
+        self.nav_goal_handle = handle
+        handle.get_result_async().add_done_callback(self._reverse_result)
+
+    def _reverse_result(self, future):
+        self.nav_goal_handle = None
+        result = future.result()
+        if result.status == GoalStatus.STATUS_SUCCEEDED:
+            self.get_logger().info("Reversed out of the pile. Parking in garage...")
+            self.start_garage_park()
 
     def start_garage_park(self):
         self._set_state('PHASE_3D')
