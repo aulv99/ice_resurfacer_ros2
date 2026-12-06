@@ -53,7 +53,7 @@ class Phase3PrototypeNode(Node):
 
         # --- Tunable Parameters ---
         # Staging pose in front of the snow pit, facing South (-pi/2)
-        self.declare_parameter('staging_x', -40.50)
+        self.declare_parameter('staging_x', -41.50)
         self.declare_parameter('staging_y', -17.00)
         self.declare_parameter('staging_yaw', -math.pi / 2.0)
 
@@ -87,8 +87,8 @@ class Phase3PrototypeNode(Node):
         self.declare_parameter('garage_y', -10.25)
         self.declare_parameter('garage_yaw', 0.0)
 
-        # REVERSE pose
-        self.declare_parameter('reverse_x', -46.00)
+        # REVERSE pose (far enough West for a single forward S-curve into the garage)
+        self.declare_parameter('reverse_x', -48.00)
         self.declare_parameter('reverse_y', -14.00)
         self.declare_parameter('reverse_yaw', 0.0)
 
@@ -153,6 +153,7 @@ class Phase3PrototypeNode(Node):
         self.state = 'INIT'
         self.nav_goal_handle = None
         self.unload_timer = None
+        self.park_delay_timer = None
         self.missed_pile_ticks = 0
         self.confirm_count = 0
         self.last_candidate_map_xy = None
@@ -474,8 +475,15 @@ class Phase3PrototypeNode(Node):
         self.nav_goal_handle = None
         result = future.result()
         if result.status == GoalStatus.STATUS_SUCCEEDED:
-            self.get_logger().info("Reversed out of the pile. Parking in garage...")
-            self.start_garage_park()
+            self._stop_robot()
+            self.get_logger().info("Reversed out of the pile. Stopping briefly before driving to garage...")
+            self.park_delay_timer = self.create_timer(1.0, self._start_garage_park_after_stop)
+
+    def _start_garage_park_after_stop(self):
+        if self.park_delay_timer is not None:
+            self.park_delay_timer.cancel()
+            self.park_delay_timer = None
+        self.start_garage_park()
 
     def start_garage_park(self):
         self._set_state('PHASE_3D')

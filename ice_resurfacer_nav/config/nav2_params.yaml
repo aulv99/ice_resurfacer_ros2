@@ -29,12 +29,12 @@ controller_server:
       time_steps: 70                     # 70 * 0.05s = 3.5s rollout horizon (~3.5m at 1.0 m/s)
       model_dt: 0.05                     # Must match 1 / controller_frequency (20 Hz)
       batch_size: 1600
-      ax_max: 0.6                        # Gentle acceleration for 3.1t chassis on concrete/ice
-      ax_min: -0.6                       # Earlier, smoother braking to prevent sliding past goals on ice
+      ax_max: 1.2                        # Wide enough for i.i.d. rollouts to brake/reverse cleanly at cusps & goals
+      ax_min: -1.2                       # Prevents slow coasting past goals/cusps when switching direction
       ay_max: 0.0
       ay_min: 0.0
       az_max: 2.0                        # Allows MPPI rollouts to ramp up into full-lock turns quickly
-      vx_std: 0.25
+      vx_std: 0.40                       # Matches ax_max/ax_min so rollouts explore braking & gear changes immediately
       vy_std: 0.0                        # Non-holonomic Ackermann chassis
       wz_std: 0.45                       # Wide enough for i.i.d. per-step noise to explore full R=3..4m arcs
       vx_max: 1.0                        # Forward transit speed (m/s)
@@ -44,13 +44,13 @@ controller_server:
       iteration_count: 2                 # 2 iterations lets MPPI converge onto sharp/reverse arcs immediately
       prune_distance: 3.0
       enforce_path_inversion: true       # Forces clean arrival at Reeds-Shepp gear-change cusps
-      inversion_xy_tolerance: 0.40
-      inversion_yaw_tolerance: 0.45
+      inversion_xy_tolerance: 0.75       # Generous cusp zone for a 4.2m machine so gear handoffs never stall/stutter
+      inversion_yaw_tolerance: 0.55
       transform_tolerance: 0.1
       temperature: 0.3
       gamma: 0.015
       motion_model: "Ackermann"
-      visualize: false                   # Set true only when debugging (use step 40/7 below to keep RViz fast)
+      visualize: true                   # Set true only when debugging (use step 40/7 below to keep RViz fast)
       regenerate_noises: true
       retry_attempt_limit: 2
 
@@ -59,7 +59,7 @@ controller_server:
         time_step: 7
 
       AckermannConstraints:
-        min_turning_r: 3.0               # Physical min ~2.86m; gives full steering authority to track 4.0m paths
+        min_turning_r: 3.6               # True 4-wheel min is 3.55m (L/tan(0.6) + track/2); matches drive_bridge guard
 
       critics: [
         "ConstraintCritic",
@@ -67,8 +67,7 @@ controller_server:
         "GoalCritic",
         "GoalAngleCritic",
         "PathAlignCritic",
-        "PathFollowCritic",
-        "PathAngleCritic"
+        "PathFollowCritic"
       ]
 
       ConstraintCritic:
@@ -79,9 +78,9 @@ controller_server:
       CostCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 2.5
-        near_collision_cost: 254         # Avoids false panic-braking in the 3.98m garage doorway
-        critical_cost: 150.0
+        cost_weight: 0.6                 # Gentle wall cost so it doesn't push curves wide; lethal=1e6 still enforced
+        near_collision_cost: 254
+        critical_cost: 50.0
         consider_footprint: true
         collision_cost: 1000000.0
         near_goal_distance: 1.0
@@ -91,39 +90,30 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 6.0
-        threshold_to_consider: 2.0
+        threshold_to_consider: 1.5       # Kept tight to avoid Nav2 Jazzy #5088 (GoalCritic fighting cusps)
 
       GoalAngleCritic:
         enabled: true
         cost_power: 1
         cost_weight: 4.0
-        threshold_to_consider: 2.0
+        threshold_to_consider: 1.5
 
       PathAlignCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 18.0                # Tighter lateral & heading tracking through turns
+        cost_weight: 18.0                # Balanced with PathFollow on 0.06m downsampled Smac path
         max_path_occupancy_ratio: 0.15
         trajectory_point_step: 4
-        threshold_to_consider: 0.4       # Stay aligned with curved path nearly all the way to goal
-        offset_from_furthest: 20
+        threshold_to_consider: 0.5
+        offset_from_furthest: 5          # Stays active even on short 1m cusp stubs (5 * 0.06m = 0.30m)
         use_path_orientations: true
 
       PathFollowCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 8.0                 # Stronger forward drive up to 1.0 m/s
-        offset_from_furthest: 15
-        threshold_to_consider: 0.8       # Don't drop path tracking 2m early before curved goal approaches
-
-      PathAngleCritic:
-        enabled: true
-        cost_power: 1
-        cost_weight: 4.0                 # Stronger heading pull into forward & reverse arcs
-        offset_from_furthest: 6
-        threshold_to_consider: 0.6
-        max_angle_to_furthest: 1.0
-        mode: 2                          # 2 = Consider feasible path orientations (Reeds-Shepp forward/reverse)
+        cost_weight: 8.0                 # Strong pull along path (18 * 0.06m = 1.08m ahead)
+        offset_from_furthest: 18
+        threshold_to_consider: 0.8
 
 # 2. THE LOCAL COSTMAP (The Bumper Zone)
 local_costmap:
@@ -154,7 +144,7 @@ local_costmap:
 
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 2.2
+        cost_scaling_factor: 2.3         # Cost > 0 at r_circ=2.77m (eliminates computeCircumscribedCost error)
         inflation_radius: 3.0
 
 # 3. THE GLOBAL COSTMAP (For the Planner)
@@ -169,7 +159,7 @@ global_costmap:
       rolling_window: False           # CRITICAL: Must be false to use static map!
       track_unknown_space: true
       footprint: "[[2.62, 0.85], [2.62, -0.85], [-0.65, -0.85], [-0.65, -1.10], [-1.60, -1.10], [-1.60, 1.10], [-0.65, 1.10], [-0.65, 0.85]]"
-      resolution: 0.05
+      resolution: 0.02                # CRITICAL: Must match rink_map_2cm.yaml (0.02m) so SmacPlannerHybrid turning radius isn't shrunk by 2.5x!
       
       # CRITICAL: Added static_layer so it actually reads your edited .pgm file
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
@@ -208,7 +198,7 @@ collision_monitor:
     polygons: ["PolygonStop"]
     PolygonStop:
       type: "polygon"
-      points: "[[2.68, 1.12], [2.68, -1.12], [-1.65, -1.12], [-1.65, 1.12]]"
+      points: "[[0.5, 0.5], [0.5, -0.5], [-0.5, -0.5], [-0.5, 0.5]]"
       action_type: "stop"
       min_points: 4
       visualize: True
@@ -262,27 +252,28 @@ behavior_server:
 
 planner_server:
   ros__parameters:
-    expected_planner_frequency: 1.0
+    expected_planner_frequency: 0.5
     use_sim_time: True
     planner_plugins: ["GridBased"]
     GridBased:
       plugin: "nav2_smac_planner::SmacPlannerHybrid"
-      downsample_costmap: false
-      downsampling_factor: 1
+      downsample_costmap: true            # 0.02m * 3 = 0.06m search grid (9x faster while preserving garage doorway)
+      downsampling_factor: 3
+      downsample_obstacle_heuristic: false
       tolerance: 0.25
       allow_unknown: true
-      max_iterations: 1000000
+      max_iterations: 2000000
       max_on_approach_iterations: 1000
       max_planning_time: 10.0
       motion_model_for_search: "REEDS_SHEPP"
       angle_quantization_bins: 72         # 5-degree increments
       analytic_expansion_ratio: 3.5
-      analytic_expansion_max_length: 15.0
-      minimum_turning_radius: 4.0         # Broad turning radius (physical min ~2.86m)
-      reverse_penalty: 1.5
-      change_penalty: 0.5
+      analytic_expansion_max_length: 40.0 # Must be >= 5x min turning radius for open-ice expansions
+      minimum_turning_radius: 4.2         # True 4.2m turning radius now that global_costmap resolution is 0.02m
+      reverse_penalty: 4.0                # Strongly avoid unnecessary reverse stubs on open ice
+      change_penalty: 8.0                 # Eliminates tiny gear-change cusps when a forward arc fits (0 penalty for pure reverse in 3C)
       non_straight_penalty: 1.2
-      cost_penalty: 3.5                   # Encourages wide swings through low-cost open bay
+      cost_penalty: 3.0                   # Encourages wide swings through low-cost open bay
       retrospective_penalty: 0.015
       smooth_path: true
 

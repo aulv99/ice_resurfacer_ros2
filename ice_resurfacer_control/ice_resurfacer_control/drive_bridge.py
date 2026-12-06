@@ -4,6 +4,14 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist, TwistStamped
 
 class DriveBridge(Node):
+    # True 4-wheel Ackermann non-saturating limit for wheelbase=1.96m, track=1.37m, steer_limit=0.60 rad:
+    # R_min = L / tan(0.60) + track / 2 = 2.865 + 0.685 = 3.55 m.
+    # Clamping |wz| <= |vx| / 3.60 prevents inner-wheel saturation and the |R| < track/2 (0.685 m)
+    # denominator sign flip in ackermann_steering_controller that points the front wheels in opposite directions.
+    MIN_TURNING_RADIUS = 3.60
+    MIN_LINEAR_SPEED_FOR_STEERING = 0.04
+    FULL_STEERING_SPEED = 0.15
+
     def __init__(self):
         super().__init__('drive_bridge')
         
@@ -18,13 +26,33 @@ class DriveBridge(Node):
             '/ackermann_steering_controller/reference',
             10)
             
-        print("BRIDGE ACTIVE: Forwarding /cmd_vel -> /ackermann_steering_controller/reference", flush=True)
+        print("BRIDGE ACTIVE: Forwarding /cmd_vel -> /ackermann_steering_controller/reference (Ackermann R_min guard=3.60m)", flush=True)
 
     def listener_callback(self, msg):
+        vx = float(msg.linear.x)
+        wz = float(msg.angular.z)
+
+        abs_vx = abs(vx)
+        if abs_vx < self.MIN_LINEAR_SPEED_FOR_STEERING:
+            wz = 0.0
+        else:
+            # Smoothly taper steering authority near zero speed to prevent wheel twitching at gear changes/stops
+            scale = min(1.0, (abs_vx - self.MIN_LINEAR_SPEED_FOR_STEERING) / (self.FULL_STEERING_SPEED - self.MIN_LINEAR_SPEED_FOR_STEERING))
+            max_wz = (abs_vx / self.MIN_TURNING_RADIUS) * scale
+            if wz > max_wz:
+                wz = max_wz
+            elif wz < -max_wz:
+                wz = -max_wz
+
         stamped = TwistStamped()
         stamped.header.stamp = self.get_clock().now().to_msg()
         stamped.header.frame_id = 'base_link'
-        stamped.twist = msg
+        stamped.twist.linear.x = vx
+        stamped.twist.linear.y = 0.0
+        stamped.twist.linear.z = 0.0
+        stamped.twist.angular.x = 0.0
+        stamped.twist.angular.y = 0.0
+        stamped.twist.angular.z = wz
         self.publisher.publish(stamped)
 
 def main(args=None):
