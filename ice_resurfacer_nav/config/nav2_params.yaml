@@ -43,7 +43,7 @@ controller_server:
       wz_max: 0.50                       # Headroom above vx_max / min_turning_r (hard-clipped by AckermannConstraints)
       iteration_count: 2                 # 2 iterations lets MPPI converge onto sharp/reverse arcs immediately
       prune_distance: 3.0
-      enforce_path_inversion: true       # Forces clean arrival at Reeds-Shepp gear-change cusps
+      enforce_path_inversion: False       # Forces clean arrival at Reeds-Shepp gear-change cusps
       inversion_xy_tolerance: 0.75       # Generous cusp zone for a 4.2m machine so gear handoffs never stall/stutter
       inversion_yaw_tolerance: 0.55
       transform_tolerance: 0.1
