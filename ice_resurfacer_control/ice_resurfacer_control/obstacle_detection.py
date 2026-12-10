@@ -1,77 +1,229 @@
+#!/usr/bin/env python3
+
+import math
+import numpy as np
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, qos_profile_sensor_data
+from geometry_msgs.msg import Point
+from nav_msgs.msg import OccupancyGrid, Odometry
 from sensor_msgs.msg import LaserScan
-import tf2_ros
-import numpy as np
-import math
 from std_msgs.msg import String
+from visualization_msgs.msg import Marker
+import tf2_ros
+
+
+def dilate_mask(mask, radius_cells):
+    """Separable 2D binary dilation using pure NumPy."""
+    if radius_cells <= 0:
+        return mask
+    padded_x = np.pad(mask, ((0, 0), (radius_cells, radius_cells)), mode='constant', constant_values=False)
+    horiz = np.zeros_like(mask)
+    for dx in range(2 * radius_cells + 1):
+        horiz |= padded_x[:, dx:dx + mask.shape[1]]
+
+    padded_y = np.pad(horiz, ((radius_cells, radius_cells), (0, 0)), mode='constant', constant_values=False)
+    vert = np.zeros_like(mask)
+    for dy in range(2 * radius_cells + 1):
+        vert |= padded_y[dy:dy + mask.shape[0], :]
+    return vert
+
 
 class ObstacleDetection(Node):
     def __init__(self):
         super().__init__('obstacle_detection')
 
-        # Zamboni dimensions
-        self.half_width = 1.065 # half of 2.13
-        self.front_bumper = 2.5
+        # --- Tunable Safety & Filtering Parameters ---
+        self.declare_parameter('corridor_half_width', 1.08)       # Protects full 2.13 m conditioner width
+        self.declare_parameter('front_bumper_x', 2.65)            # Just ahead of 2.62 m front bumper/roller
+        self.declare_parameter('min_stop_distance', 1.5)          # Stop distance at low/corner speeds (m)
+        self.declare_parameter('max_stop_distance', 3.0)          # Stop distance at top sweep speed (m)
+        self.declare_parameter('caution_extra_distance', 2.0)     # Additional caution margin beyond stop (m)
+        self.declare_parameter('min_turn_radius', 3.5)            # Physical Ackermann minimum radius (m)
+        self.declare_parameter('wall_subtraction_margin', 0.45)   # Static wall dilation radius (absorbs ~3 deg AMCL yaw lag)
+        self.declare_parameter('min_obstacle_points', 3)          # Ignore isolated 1-2 ray speckles
+        self.declare_parameter('confirm_frames', 2)               # Consecutive frames to escalate alert
+        self.declare_parameter('clear_frames', 3)                 # Consecutive clear frames to de-escalate
 
-        # Safety areas
-        self.stop_distance = 3.0 # hard stop when obstacle 1.5 meters ahead
-        self.caution_distance = 5.0 # slow down when obstacle 3.0 meters ahead
+        self.half_width = float(self.get_parameter('corridor_half_width').value)
+        self.front_bumper = float(self.get_parameter('front_bumper_x').value)
+        self.min_stop_dist = float(self.get_parameter('min_stop_distance').value)
+        self.max_stop_dist = float(self.get_parameter('max_stop_distance').value)
+        self.caution_extra = float(self.get_parameter('caution_extra_distance').value)
+        self.min_turn_radius = float(self.get_parameter('min_turn_radius').value)
+        self.wall_margin = float(self.get_parameter('wall_subtraction_margin').value)
+        self.min_obstacle_pts = int(self.get_parameter('min_obstacle_points').value)
+        self.confirm_frames = int(self.get_parameter('confirm_frames').value)
+        self.clear_frames = int(self.get_parameter('clear_frames').value)
 
-        # Rink Geometry
-        self.board_margin = 3.0
-        self.rink_half_length = 30.0 - self.board_margin
-        self.rink_half_width = 15.0 - self.board_margin
-        self.corner_radius = 8.5
-        
+        # --- Static Map Storage ---
+        self.static_ignore_mask = None
+        self.map_res = None
+        self.map_origin_x = None
+        self.map_origin_y = None
+        self.map_w = 0
+        self.map_h = 0
+        self._warned_no_map = False
 
-        # TF2 Setup
+        # --- Live Vehicle Motion (for curved Ackermann swept corridor) ---
+        self.current_vx = 0.0
+        self.current_wz = 0.0
+
+        # --- TF2 Setup ---
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
 
-        # Subscribers
+        # --- Subscribers & Publishers ---
+        map_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
+        self.map_sub = self.create_subscription(OccupancyGrid, '/map', self.map_callback, map_qos)
+        self.odom_sub = self.create_subscription(
+            Odometry, '/odometry/filtered', self.odom_callback, qos_profile_sensor_data
+        )
         self.scan_sub = self.create_subscription(LaserScan, '/scan', self.scan_callback, 10)
-
-        # publishers
         self.safety_pub = self.create_publisher(String, '/safety_status', 10)
+        self.corridor_pub = self.create_publisher(Marker, '/safety_corridor_marker', 10)
 
-        # Tracking current warning state
+        # --- Alert & Debounce State ---
         self.current_alert_level = 'CLEAR'
-        self.current_safety_status = 'CLEAR'
+        self.stop_streak = 0
+        self.caution_streak = 0
+        self.clear_streak = 0
 
-        self.get_logger().info("Obstacle Monitor Active.")
+        self.get_logger().info(
+            f"Obstacle Monitor Active (curved Ackermann corridor + static-map subtraction "
+            f"margin={self.wall_margin:.2f} m, stop={self.min_stop_dist:.1f}..{self.max_stop_dist:.1f} m, "
+            f"min_pts={self.min_obstacle_pts})."
+        )
 
-    # Helper function to extract yaw from TF2 quaternion
-    def get_yaw_from_quaternion(self, q):
-        siny_cosp = 2 * (q.w * q.z + q.x * q.y)
-        cosy_cosp = 1 - 2 * (q.y * q.y + q.z * q.z)
+    def odom_callback(self, msg):
+        self.current_vx = float(msg.twist.twist.linear.x)
+        self.current_wz = float(msg.twist.twist.angular.z)
+
+    def map_callback(self, msg):
+        self.map_res = float(msg.info.resolution)
+        self.map_w = int(msg.info.width)
+        self.map_h = int(msg.info.height)
+        self.map_origin_x = float(msg.info.origin.position.x)
+        self.map_origin_y = float(msg.info.origin.position.y)
+
+        grid = np.asarray(msg.data, dtype=np.int8).reshape((self.map_h, self.map_w))
+        occ_mask = grid >= 65
+        unknown_mask = grid < 0
+        radius_cells = int(math.ceil(self.wall_margin / self.map_res))
+
+        # Ignore dilated static walls/boards/doorframes plus unmapped space behind walls
+        self.static_ignore_mask = dilate_mask(occ_mask, radius_cells) | unknown_mask
+        self._warned_no_map = False
+        self.get_logger().info(
+            f"Loaded static map ({self.map_w}x{self.map_h} @ {self.map_res:.3f} m) "
+            f"with {self.wall_margin:.2f} m ({radius_cells} cells) wall subtraction mask."
+        )
+
+    @staticmethod
+    def get_yaw_from_quaternion(q):
+        siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
+        cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
         return math.atan2(siny_cosp, cosy_cosp)
 
-    # Helper function to mathematically rotate and translate NumPY arrays
     def apply_transform(self, x_array, y_array, transform):
         yaw = self.get_yaw_from_quaternion(transform.transform.rotation)
         tx = transform.transform.translation.x
         ty = transform.transform.translation.y
-        
-        x_trans = x_array * math.cos(yaw) - y_array * math.sin(yaw) + tx
-        y_trans = x_array * math.sin(yaw) + y_array * math.cos(yaw) + ty
+        cos_y = math.cos(yaw)
+        sin_y = math.sin(yaw)
+
+        x_trans = x_array * cos_y - y_array * sin_y + tx
+        y_trans = x_array * sin_y + y_array * cos_y + ty
         return x_trans, y_trans
 
-    def publish_status(self, status):
+    def _compute_corridor_params(self):
+        """Return (signed_turn_radius_or_None, stop_dist, caution_dist) from live speed & curvature."""
+        vx = max(0.0, self.current_vx)
+        stop_dist = max(self.min_stop_dist, min(self.max_stop_dist, 1.2 + 0.8 * vx))
+        caution_dist = stop_dist + self.caution_extra
+
+        # Use curved Ackermann corridor when moving forward and turning appreciably
+        turn_radius = None
+        if vx >= 0.15 and abs(self.current_wz) > 1e-3:
+            curvature = self.current_wz / vx
+            if abs(curvature) >= 0.015:  # R <= ~66 m
+                raw_r = 1.0 / curvature
+                if abs(raw_r) < self.min_turn_radius:
+                    raw_r = math.copysign(self.min_turn_radius, raw_r)
+                turn_radius = raw_r
+
+        return turn_radius, stop_dist, caution_dist
+
+    def _publish_corridor_marker(self, turn_radius, stop_dist):
+        """Publish RViz outline of the live curved/straight stop corridor in base_link."""
+        if self.corridor_pub.get_subscription_count() == 0:
+            return
+
+        marker = Marker()
+        marker.header.frame_id = 'base_link'
+        marker.header.stamp = self.get_clock().now().to_msg()
+        marker.ns = 'safety_corridor'
+        marker.id = 0
+        marker.type = Marker.LINE_STRIP
+        marker.action = Marker.ADD
+        marker.scale.x = 0.06
+        marker.pose.orientation.w = 1.0
+
+        if self.current_alert_level == 'STOP':
+            marker.color.r, marker.color.g, marker.color.b, marker.color.a = 1.0, 0.1, 0.1, 0.9
+        elif self.current_alert_level == 'CAUTION':
+            marker.color.r, marker.color.g, marker.color.b, marker.color.a = 1.0, 0.75, 0.0, 0.9
+        else:
+            marker.color.r, marker.color.g, marker.color.b, marker.color.a = 0.1, 0.9, 0.3, 0.7
+
+        s_start = self.front_bumper
+        s_end = self.front_bumper + stop_dist
+        s_vals = np.linspace(s_start, s_end, 12)
+
+        def to_xy(s_arr, lat_offset):
+            if turn_radius is None:
+                return s_arr, np.full_like(s_arr, lat_offset)
+            r_abs = abs(turn_radius)
+            sign_r = 1.0 if turn_radius > 0 else -1.0
+            thetas = s_arr / r_abs
+            r_edge = r_abs - sign_r * lat_offset
+            xs = r_edge * np.sin(thetas)
+            ys = turn_radius - sign_r * r_edge * np.cos(thetas)
+            return xs, ys
+
+        lx, ly = to_xy(s_vals, +self.half_width)
+        rx, ry = to_xy(s_vals[::-1], -self.half_width)
+        xs = np.concatenate([lx, rx, [lx[0]]])
+        ys = np.concatenate([ly, ry, [ly[0]]])
+
+        marker.points = [Point(x=float(x), y=float(y), z=0.20) for x, y in zip(xs, ys)]
+        self.corridor_pub.publish(marker)
+
+    def publish_status(self, status, detail=None):
         if self.current_alert_level != status:
             self.current_alert_level = status
             msg = String()
             msg.data = status
             self.safety_pub.publish(msg)
+            suffix = f" ({detail})" if detail else ""
             if status == 'STOP':
-                self.get_logger().error("Safety Status: STOP")
+                self.get_logger().error(f"Safety Status: STOP{suffix}")
             elif status == 'CAUTION':
-                self.get_logger().warn("Safety Status: CAUTION")
+                self.get_logger().warn(f"Safety Status: CAUTION{suffix}")
             else:
                 self.get_logger().info("Safety Status: CLEAR")
 
     def scan_callback(self, msg):
-        # get the offset between the physical lidar and the robots pivot point
+        if self.static_ignore_mask is None:
+            if not self._warned_no_map:
+                self._warned_no_map = True
+                self.get_logger().info("Waiting for /map to build static wall subtraction mask...")
+            return
+
         try:
             trans_base = self.tf_buffer.lookup_transform(
                 'base_link', msg.header.frame_id, rclpy.time.Time()
@@ -79,69 +231,125 @@ class ObstacleDetection(Node):
             trans_map = self.tf_buffer.lookup_transform(
                 'map', msg.header.frame_id, rclpy.time.Time()
             )
-        except tf2_ros.TransformException as ex:
+        except tf2_ros.TransformException:
             return
 
-        # Vectorised math. Convert raw lidar ranges to angles
-        ranges = np.array(msg.ranges)
-        angles = msg.angle_min + np.arange(len(ranges)) * msg.angle_increment
+        ranges = np.asarray(msg.ranges, dtype=np.float32)
+        angles = msg.angle_min + np.arange(len(ranges), dtype=np.float32) * msg.angle_increment
 
-        # filter out infinite/invalid ranges that lasers often output for empty space
         valid_mask = np.isfinite(ranges) & (ranges >= msg.range_min) & (ranges <= msg.range_max)
         ranges = ranges[valid_mask]
         angles = angles[valid_mask]
 
-        if len(ranges) == 0:
+        if ranges.size == 0:
             return
 
-        # Polar to Cartesian
         x_laser = ranges * np.cos(angles)
         y_laser = ranges * np.sin(angles)
 
+        # Transform scan points into base_link (for curved/straight swept corridor)
         x_base, y_base = self.apply_transform(x_laser, y_laser, trans_base)
-        x_map, y_map = self.apply_transform(x_laser, y_laser, trans_map)
 
-        # Map frame filtering: Calculate if points are on the ice area
-        abs_x = np.abs(x_map)
-        abs_y = np.abs(y_map)
+        turn_radius, stop_dist, caution_dist = self._compute_corridor_params()
+        stop_s = self.front_bumper + stop_dist
+        caution_s = self.front_bumper + caution_dist
 
-        straight_mask = (abs_x <= (self.rink_half_length - self.corner_radius)) | (abs_y <= (self.rink_half_width - self.corner_radius))
-                        
-        corner_dist = np.hypot(abs_x - (self.rink_half_length - self.corner_radius), abs_y - (self.rink_half_width - self.corner_radius))
-        corner_mask = corner_dist <= self.corner_radius
+        if turn_radius is None:
+            arc_s = x_base
+            lat_err = np.abs(y_base)
+        else:
+            r_abs = abs(turn_radius)
+            sign_r = 1.0 if turn_radius > 0.0 else -1.0
+            theta = np.arctan2(x_base, r_abs - sign_r * y_base)
+            arc_s = r_abs * theta
+            lat_err = np.abs(np.hypot(x_base, y_base - turn_radius) - r_abs)
 
-        on_ice_mask = (abs_x <= self.rink_half_length) & (abs_y <= self.rink_half_width) & (straight_mask | corner_mask)
+        # Pre-filter to forward curved/straight caution corridor before map lookup
+        corridor_mask = (
+            (lat_err < self.half_width)
+            & (arc_s > self.front_bumper)
+            & (arc_s <= caution_s)
+        )
 
-        # Define the forward swept path mask
-        in_path_mask = np.abs(y_base) < self.half_width
-        forward_mask = x_base > self.front_bumper
+        raw_status = 'CLEAR'
+        detail = None
 
-        stop_x = self.front_bumper + self.stop_distance
-        caution_x = self.front_bumper + self.caution_distance
+        if np.any(corridor_mask):
+            arc_s_c = arc_s[corridor_mask]
+            x_map_c, y_map_c = self.apply_transform(x_laser[corridor_mask], y_laser[corridor_mask], trans_map)
 
-        # Check stop zone
-        stop_mask = in_path_mask & forward_mask & (x_base <= stop_x) & on_ice_mask
-        if np.any(stop_mask):
-            self.publish_status('STOP')
-            return
+            gx = np.floor((x_map_c - self.map_origin_x) / self.map_res).astype(np.int32)
+            gy = np.floor((y_map_c - self.map_origin_y) / self.map_res).astype(np.int32)
+            in_bounds = (gx >= 0) & (gx < self.map_w) & (gy >= 0) & (gy < self.map_h)
 
-        # Check caution zone
-        caution_mask = in_path_mask & forward_mask & (x_base > stop_x) & (x_base <= caution_x) & on_ice_mask
-        if np.any(caution_mask):
-            self.publish_status('CAUTION')
-            return
+            novel_mask = np.zeros(arc_s_c.shape, dtype=bool)
+            novel_mask[in_bounds] = ~self.static_ignore_mask[gy[in_bounds], gx[in_bounds]]
 
-        # Path clear
-        self.publish_status('CLEAR')
+            if np.any(novel_mask):
+                arc_s_novel = arc_s_c[novel_mask]
+                x_map_novel = x_map_c[novel_mask]
+                y_map_novel = y_map_c[novel_mask]
+
+                stop_hits = arc_s_novel <= stop_s
+                stop_count = int(np.count_nonzero(stop_hits))
+                total_count = int(arc_s_novel.size)
+
+                if stop_count >= self.min_obstacle_pts:
+                    raw_status = 'STOP'
+                    closest_idx = int(np.argmin(arc_s_novel[stop_hits]))
+                    clearance = float(arc_s_novel[stop_hits][closest_idx] - self.front_bumper)
+                    mx = float(x_map_novel[stop_hits][closest_idx])
+                    my = float(y_map_novel[stop_hits][closest_idx])
+                    r_str = f"R={turn_radius:+.1f}m" if turn_radius is not None else "straight"
+                    detail = f"pts={stop_count}, dist={clearance:.2f}m, {r_str}, map=({mx:.2f}, {my:.2f})"
+                elif total_count >= self.min_obstacle_pts:
+                    raw_status = 'CAUTION'
+                    closest_idx = int(np.argmin(arc_s_novel))
+                    clearance = float(arc_s_novel[closest_idx] - self.front_bumper)
+                    mx = float(x_map_novel[closest_idx])
+                    my = float(y_map_novel[closest_idx])
+                    r_str = f"R={turn_radius:+.1f}m" if turn_radius is not None else "straight"
+                    detail = f"pts={total_count}, dist={clearance:.2f}m, {r_str}, map=({mx:.2f}, {my:.2f})"
+
+        # Debounce transitions so transient noise never chatters /safety_status
+        if raw_status == 'STOP':
+            self.stop_streak += 1
+            self.caution_streak += 1
+            self.clear_streak = 0
+            if self.stop_streak >= self.confirm_frames:
+                self.publish_status('STOP', detail)
+            elif self.current_alert_level == 'CLEAR' and self.caution_streak >= self.confirm_frames:
+                self.publish_status('CAUTION', detail)
+        elif raw_status == 'CAUTION':
+            self.stop_streak = 0
+            self.caution_streak += 1
+            self.clear_streak = 0
+            if self.current_alert_level == 'CLEAR' and self.caution_streak >= self.confirm_frames:
+                self.publish_status('CAUTION', detail)
+            elif self.current_alert_level == 'STOP' and self.caution_streak >= self.clear_frames:
+                self.publish_status('CAUTION', detail)
+        else:
+            self.stop_streak = 0
+            self.caution_streak = 0
+            self.clear_streak += 1
+            if self.clear_streak >= self.clear_frames:
+                self.publish_status('CLEAR')
+
+        self._publish_corridor_marker(turn_radius, stop_dist)
+
 
 def main(args=None):
-        rclpy.init(args= args)
-        node = ObstacleDetection()
+    rclpy.init(args=args)
+    node = ObstacleDetection()
+    try:
         rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
+
 
 if __name__ == '__main__':
     main()
-
-

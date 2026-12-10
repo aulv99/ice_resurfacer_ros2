@@ -1,4 +1,5 @@
 import math
+import os
 import numpy as np
 import rclpy
 from rclpy.node import Node
@@ -30,15 +31,20 @@ SAFETY_MARGIN = 0.10
 POINT_SPACING = 0.10
 
 # --- THE SPEED PROFILES ---
-WALL_STRAIGHT_SPEED = 1.25 # 1.5
-WALL_CORNER_SPEED = 1.0
-SWEEP_STRAIGHT_SPEED = 2.25
-SWEEP_CORNER_SPEED = 1.5
-STAGING_SPEED = 0.5
-CAUTION_SPEED = 0.5 
+OUTER_WALL_STRAIGHT_SPEED = 1.20
+OUTER_WALL_CORNER_SPEED = 0.75
+GARAGE_CORNER_SPEED = 0.50
+INNER_WALL_STRAIGHT_SPEED = 2.00
+INNER_WALL_CORNER_SPEED = 1.40
+SWEEP_STRAIGHT_SPEED = 2.50
+SWEEP_CORNER_SPEED = 1.50
+EXIT_ARC_SPEED = 1.00
+STAGING_SPEED = 0.50
+CAUTION_SPEED = 0.50
 
-MAX_LINEAR_ACCEL = 0.25   # m/s^2 (gentle acceleration on low-friction ice)
-MAX_LINEAR_DECEL = 0.8   # m/s^2 (smooth braking into corners & CAUTION zone)
+MAX_LINEAR_ACCEL = 0.25    # m/s^2 (gentle acceleration on low-friction ice)
+MAX_LINEAR_DECEL = 0.80    # m/s^2 (reactive braking limit for CAUTION / overrides)
+PATH_BRAKING_DECEL = 0.40  # m/s^2 (lookahead pre-braking before every speed drop)
 
 # ============================================================
 # GEOMETRY HELPERS 
@@ -132,7 +138,7 @@ def generate_wall_lane_change_horizontal(start_x, end_x, start_y, end_y, n_point
 
 # generate_wall_to_sweep_transition Calculates a perfect 90-degree corner to move the robot 
 # off the outer wall laps and align it for the inner sweeping pattern.
-def generate_wall_to_sweep_transition(x_wall, y_sweep_top, x_sweep_start):
+def generate_wall_to_sweep_transition(x_wall, y_sweep_top, x_sweep_start, corner_speed=INNER_WALL_CORNER_SPEED):
     x = []
     y = []
     v = []
@@ -142,32 +148,22 @@ def generate_wall_to_sweep_transition(x_wall, y_sweep_top, x_sweep_start):
     center_y = y_wall_end
     
     sx, sy = sample_arc((center_x, center_y), radius, math.pi, math.pi/2)
-    append_segment(x, y, v, sx, sy, WALL_CORNER_SPEED)
+    append_segment(x, y, v, sx, sy, corner_speed)
     
     return x, y, v, y_wall_end
 
-# generate_staging_alignment calculates the very first maneuver: a U-turn and lane shift
-#  that aligns the robot from the entry gate onto the bottom straightaway starting dot.  
+# generate_staging_alignment calculates a smooth cosine wall-approach lane shift
+# from the robot's Phase 1 arrival pose onto the bottom straightaway Lap 0 line.
 def generate_staging_alignment(staging_x, staging_y, target_x, target_y):
     x, y, v = [], [], []
-    u_turn_start_x = -10.0
-    if staging_x < u_turn_start_x:
-        sx, sy = sample_line((staging_x, staging_y), (u_turn_start_x, staging_y))
-        append_segment(x, y, v, sx, sy, STAGING_SPEED)
-        
-    u_turn_end_y = -13.0
-    radius = abs(staging_y - u_turn_end_y) / 2.0
-    center_x = u_turn_start_x
-    center_y = (staging_y + u_turn_end_y) / 2.0
-    
-    sx, sy = sample_arc((center_x, center_y), radius, math.pi/2, -math.pi/2)
-    append_segment(x, y, v, sx, sy, STAGING_SPEED)
-    
+    span_x = abs(target_x - staging_x)
+    n_points = max(15, int(round(span_x / POINT_SPACING)) + 1)
+
     tx, ty = generate_wall_lane_change_horizontal(
-        start_x=u_turn_start_x, end_x=target_x, start_y=u_turn_end_y, end_y=target_y, n_points=60
+        start_x=staging_x, end_x=target_x, start_y=staging_y, end_y=target_y, n_points=n_points
     )
     append_segment(x, y, v, tx, ty, STAGING_SPEED)
-    
+
     return x, y, v
 
 # generate_classic_zamboni_sweeps ontains the loop that draws the repeating horizontal
@@ -205,7 +201,21 @@ def generate_classic_zamboni_sweeps(x_limit, y_top_start, y_bottom_start, lane_s
 
 # generate_full_wall_lap_bottom drives exactly one complete lap around the outer boards. 
 # It pieces together four straightaways and four corners, starting and ending perfectly on the bottom straight.
-def generate_full_wall_lap_bottom(offset_straight, offset_corner, start_x, end_x):
+def generate_full_wall_lap_bottom(
+    offset_straight,
+    offset_corner,
+    start_x,
+    end_x,
+    straight_speed=OUTER_WALL_STRAIGHT_SPEED,
+    corner_speed=OUTER_WALL_CORNER_SPEED,
+    bl_corner_speed=None,
+    entry_speed=None,
+):
+    if bl_corner_speed is None:
+        bl_corner_speed = corner_speed
+    if entry_speed is None:
+        entry_speed = straight_speed
+
     x, y, v = [], [], []
     r = CORNER_RADIUS - offset_corner
 
@@ -215,33 +225,42 @@ def generate_full_wall_lap_bottom(offset_straight, offset_corner, start_x, end_x
     cx_bl, cy_bl = -30 + CORNER_RADIUS, -15 + CORNER_RADIUS
 
     sx, sy = sample_dynamic_line_x_major(start_x, cx_bl, cx_br, cx_bl, -15.0, offset_straight, offset_corner, +1)
-    append_segment(x, y, v, sx, sy, WALL_CORNER_SPEED)
+    append_segment(x, y, v, sx, sy, entry_speed)
     sx, sy = sample_arc((cx_bl, cy_bl), r, -math.pi/2, -math.pi)
-    append_segment(x, y, v, sx, sy, STAGING_SPEED)
+    append_segment(x, y, v, sx, sy, bl_corner_speed)
     sx, sy = sample_dynamic_line_y_major(cy_bl, cy_tl, cy_bl, cy_tl, -30.0, offset_straight, offset_corner, +1)
-    append_segment(x, y, v, sx, sy, WALL_STRAIGHT_SPEED)
+    append_segment(x, y, v, sx, sy, straight_speed)
     sx, sy = sample_arc((cx_tl, cy_tl), r, math.pi, math.pi/2)
-    append_segment(x, y, v, sx, sy, WALL_CORNER_SPEED)
+    append_segment(x, y, v, sx, sy, corner_speed)
     sx, sy = sample_dynamic_line_x_major(cx_tl, cx_tr, cx_tl, cx_tr, 15.0, offset_straight, offset_corner, -1)
-    append_segment(x, y, v, sx, sy, WALL_STRAIGHT_SPEED)
+    append_segment(x, y, v, sx, sy, straight_speed)
     sx, sy = sample_arc((cx_tr, cy_tr), r, math.pi/2, 0)
-    append_segment(x, y, v, sx, sy, WALL_CORNER_SPEED)
+    append_segment(x, y, v, sx, sy, corner_speed)
     sx, sy = sample_dynamic_line_y_major(cy_tr, cy_br, cy_tr, cy_br, 30.0, offset_straight, offset_corner, -1)
-    append_segment(x, y, v, sx, sy, WALL_STRAIGHT_SPEED)
+    append_segment(x, y, v, sx, sy, straight_speed)
     sx, sy = sample_arc((cx_br, cy_br), r, 0, -math.pi/2)
-    append_segment(x, y, v, sx, sy, WALL_CORNER_SPEED)
+    append_segment(x, y, v, sx, sy, corner_speed)
     sx, sy = sample_dynamic_line_x_major(cx_br, end_x, cx_br, cx_bl, -15.0, offset_straight, offset_corner, +1)
-    append_segment(x, y, v, sx, sy, WALL_STRAIGHT_SPEED)
+    append_segment(x, y, v, sx, sy, straight_speed)
 
     return x, y, v
 
+
+def apply_lookahead_braking_profile(px, py, pv, decel=PATH_BRAKING_DECEL):
+    """Backward kinematic pass so every speed drop pre-brakes smoothly before the turn."""
+    for i in range(len(pv) - 2, -1, -1):
+        ds = math.hypot(px[i + 1] - px[i], py[i + 1] - py[i])
+        v_allowed = math.sqrt(pv[i + 1] * pv[i + 1] + 2.0 * decel * ds)
+        if pv[i] > v_allowed:
+            pv[i] = v_allowed
+
 # generate_zamboni_path is the master builder of the resurfacing pattern.
 # It calls all the pattern builders in the correct order to generate the entire mission array
-def generate_zamboni_path():
+def generate_zamboni_path(start_pose_xy=None):
     px, py, pv = [], [], []
 
-    margin_straight = 0.05  # 0.03
-    margin_corner = 0.05  # 0.06
+    margin_straight = 0.02  # 0.03
+    margin_corner = 0.02  # 0.06
     first_offset_straight = CONDITIONER_WIDTH/2 + margin_straight
     first_offset_corner = CONDITIONER_WIDTH/2 + margin_corner
 
@@ -254,16 +273,33 @@ def generate_zamboni_path():
     lap0_end_x = -15.0
     lap0_start_y = -15.0 + first_offset_straight
 
-    staging_x = -15.0
-    staging_y = -2.0
+    if start_pose_xy is not None:
+        staging_x, staging_y = float(start_pose_xy[0]), float(start_pose_xy[1])
+    else:
+        staging_x, staging_y = -10.0, -13.0
+
+    # Ensure at least ~4.5m of westward cosine runway if arrival is further West than -10.5
+    if staging_x < lap0_start_x + 1.5:
+        lap0_start_x = max(cx_bl, staging_x - 4.5)
+
     tx0, ty0, tv0 = generate_staging_alignment(
         staging_x=staging_x, staging_y=staging_y, target_x=lap0_start_x, target_y=lap0_start_y
     )
     px.extend(tx0); py.extend(ty0); pv.extend(tv0)
 
+    # Lap 0: Outer board-hugging lap (slower corners, extra-careful 0.50 m/s through garage corner)
     lx0, ly0, lv0 = generate_full_wall_lap_bottom(
-        offset_straight=first_offset_straight, offset_corner=first_offset_corner, start_x=lap0_start_x, end_x=lap0_end_x
+        offset_straight=first_offset_straight,
+        offset_corner=first_offset_corner,
+        start_x=lap0_start_x,
+        end_x=lap0_end_x,
+        straight_speed=OUTER_WALL_STRAIGHT_SPEED,
+        corner_speed=OUTER_WALL_CORNER_SPEED,
+        bl_corner_speed=GARAGE_CORNER_SPEED,
+        entry_speed=GARAGE_CORNER_SPEED,
     )
+    if len(px) > 0 and len(lx0) > 0 and math.hypot(px[-1] - lx0[0], py[-1] - ly0[0]) < 1e-3:
+        lx0 = lx0[1:]; ly0 = ly0[1:]; lv0 = lv0[1:]
     px.extend(lx0); py.extend(ly0); pv.extend(lv0)
 
     lap0_end_y = calculate_dynamic_coord(lap0_end_x, cx_br, cx_bl, -15.0, first_offset_straight, first_offset_corner, +1)
@@ -275,10 +311,18 @@ def generate_zamboni_path():
     tx1, ty1 = generate_wall_lane_change_horizontal(
         start_x=lap0_end_x, end_x=lap1_start_x, start_y=lap0_end_y, end_y=lap1_start_y
     )
-    append_segment(px, py, pv, tx1, ty1, WALL_CORNER_SPEED)
+    append_segment(px, py, pv, tx1, ty1, INNER_WALL_CORNER_SPEED)
 
+    # Lap 1: Inner wall lap (~2 m clear of boards — brisk straights & corners)
     lx1, ly1, lv1 = generate_full_wall_lap_bottom(
-        offset_straight=offset_1, offset_corner=offset_1, start_x=lap1_start_x, end_x=lap1_start_x
+        offset_straight=offset_1,
+        offset_corner=offset_1,
+        start_x=lap1_start_x,
+        end_x=lap1_start_x,
+        straight_speed=INNER_WALL_STRAIGHT_SPEED,
+        corner_speed=INNER_WALL_CORNER_SPEED,
+        bl_corner_speed=INNER_WALL_CORNER_SPEED,
+        entry_speed=INNER_WALL_CORNER_SPEED,
     )
     px.extend(lx1); py.extend(ly1); pv.extend(lv1)
 
@@ -288,19 +332,22 @@ def generate_zamboni_path():
     sweep_x_limit = 20.0             
     
     tx2, ty2, tv2, lap1_end_y = generate_wall_to_sweep_transition(
-        x_wall=lap1_left_x, y_sweep_top=y_sweep_top_start, x_sweep_start=x_sweep_start
+        x_wall=lap1_left_x,
+        y_sweep_top=y_sweep_top_start,
+        x_sweep_start=x_sweep_start,
+        corner_speed=INNER_WALL_CORNER_SPEED,
     )
 
     r1 = CORNER_RADIUS - offset_1
     
     sx, sy = sample_dynamic_line_x_major(lap1_start_x, cx_bl, cx_br, cx_bl, -15.0, offset_1, offset_1, +1)
-    append_segment(px, py, pv, sx, sy, WALL_STRAIGHT_SPEED)
+    append_segment(px, py, pv, sx, sy, INNER_WALL_STRAIGHT_SPEED)
 
     sx, sy = sample_arc((cx_bl, cy_bl), r1, -math.pi/2, -math.pi)
-    append_segment(px, py, pv, sx, sy, WALL_CORNER_SPEED)
+    append_segment(px, py, pv, sx, sy, INNER_WALL_CORNER_SPEED)
 
     sx, sy = sample_dynamic_line_y_major(cy_bl, lap1_end_y, cy_bl, cy_tl, -30.0, offset_1, offset_1, +1)
-    append_segment(px, py, pv, sx, sy, WALL_STRAIGHT_SPEED)
+    append_segment(px, py, pv, sx, sy, INNER_WALL_STRAIGHT_SPEED)
 
     px.extend(tx2); py.extend(ty2); pv.extend(tv2)
 
@@ -314,7 +361,24 @@ def generate_zamboni_path():
     exit_center_y = py[-1] - exit_radius
     
     sx, sy = sample_arc((exit_center_x, exit_center_y), exit_radius, math.pi/2, math.pi)
-    append_segment(px, py, pv, sx, sy, WALL_CORNER_SPEED)
+    append_segment(px, py, pv, sx, sy, EXIT_ARC_SPEED)
+
+    # Whole-path backward lookahead braking pass (smoothly pre-brakes before every corner)
+    apply_lookahead_braking_profile(px, py, pv, decel=PATH_BRAKING_DECEL)
+
+    # Extra-gentle deceleration taper into the Phase 2 -> Phase 3A handoff (stop trigger is len - 5)
+    stop_idx = max(0, len(px) - 5)
+    v_end = 0.12
+    exit_decel = 0.20  # gentle m/s^2 on mu=0.15 ice (~2.5m ramp from 1.0 m/s -> 0.12 m/s)
+    for i in range(stop_idx, len(pv)):
+        pv[i] = min(pv[i], v_end)
+    d_rem = 0.0
+    for i in range(stop_idx - 1, -1, -1):
+        d_rem += math.hypot(px[i + 1] - px[i], py[i + 1] - py[i])
+        v_brake = math.sqrt(v_end * v_end + 2.0 * exit_decel * d_rem)
+        if v_brake >= pv[i]:
+            break
+        pv[i] = v_brake
 
     return px, py, pv
 
@@ -363,6 +427,22 @@ class ZamboniMasterNode(Node):
         self.rviz_path_pub = self.create_publisher(Path, '/zamboni_static_path', 10) # Publisher for static trajectory
         self.pile_marker_pub = self.create_publisher(Marker, '/detected_pile_marker', 10)
 
+        # --- Phase 1 Tunable Parameters (Direct Forward-Only Garage-to-Wall Alignment) ---
+        self.declare_parameter('phase1_wall_x', -10.0)
+        self.declare_parameter('phase1_wall_y', -13.0)
+        self.declare_parameter('phase1_wall_yaw', math.pi)
+
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            nav_share = get_package_share_directory('ice_resurfacer_nav')
+            default_forward_bt = os.path.join(nav_share, 'config', 'navigate_to_pose_ackermann_forward.xml')
+        except Exception:
+            repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+            default_forward_bt = os.path.join(
+                repo_root, 'ice_resurfacer_nav', 'config', 'navigate_to_pose_ackermann_forward.xml'
+            )
+        self.declare_parameter('forward_bt_xml', default_forward_bt)
+
         # --- Phase 3 Tunable Parameters (Dynamic Snowpile Approach & MPPI Reversing) ---
         self.declare_parameter('staging_x', -41.50)
         self.declare_parameter('staging_y', -17.00)
@@ -395,6 +475,11 @@ class ZamboniMasterNode(Node):
         self.declare_parameter('garage_x', -36.50)
         self.declare_parameter('garage_y', -10.25)
         self.declare_parameter('garage_yaw', 0.0)
+
+        self.phase1_wall_x = float(self.get_parameter('phase1_wall_x').value)
+        self.phase1_wall_y = float(self.get_parameter('phase1_wall_y').value)
+        self.phase1_wall_yaw = float(self.get_parameter('phase1_wall_yaw').value)
+        self.forward_bt_xml = str(self.get_parameter('forward_bt_xml').value)
 
         self.staging_x = self.get_parameter('staging_x').value
         self.staging_y = self.get_parameter('staging_y').value
@@ -506,6 +591,7 @@ class ZamboniMasterNode(Node):
         self.delay_timer = None
         self.current_path_index = 0
         self.current_cmd_v = 0.0
+        self.last_odom_vx = 0.0
         self.last_cmd_time = None
         self.path_x = []
         self.path_y = []
@@ -692,7 +778,6 @@ class ZamboniMasterNode(Node):
         # Re-dispatch goals / sub-phases cleanly after pause
         nav_phase_handlers = {
             'PHASE_1A': self.start_phase_1_transit,
-            'PHASE_1B': self.start_phase_1b_staging,
             'PHASE_3A': self.start_exit_maneuver_3a,
             'PHASE_3D': self.start_exit_maneuver_3d,
         }
@@ -821,6 +906,8 @@ class ZamboniMasterNode(Node):
     # mathematically steering the robot along the arrays based on its TF2 map position.
     # It also performs the reverse out of snow pit
     def odom_callback(self, msg):
+        self.last_odom_vx = float(msg.twist.twist.linear.x)
+
         # ----------------------------------------------------
         # PHASE 2: RESURFACING PURE PURSUIT
         # ----------------------------------------------------
@@ -929,7 +1016,7 @@ class ZamboniMasterNode(Node):
             # When the Phase 2 is completed, we move to Phase 3A 
             # by calling the start_exit_maneuver_3a function
             if self.current_path_index >= len(self.path_x) - 5:
-                self.cmd_vel_pub.publish(Twist())
+                self.publish_zero_velocity()
                 # self.set_conditioner_position(-0.2) 
                 self.get_logger().info('Jäänajo valmis. Ajetaan pois jäältä')
                 self.start_exit_maneuver_3a()
@@ -992,23 +1079,24 @@ class ZamboniMasterNode(Node):
 
 
     # ============================================================
-    # PHASE 1A: ESCAPING THE GARAGE
+    # PHASE 1A: DIRECT FORWARD-ONLY GARAGE EXIT TO BOTTOM WALL
     # ============================================================
     def start_phase_1_transit(self):
-        self.get_logger().info('Vaihe 1A: Ajetaan tallista jäälle')
+        self.get_logger().info(
+            f'Vaihe 1A: Ajetaan tallista suoraan laidan aloituspisteeseen '
+            f'({self.phase1_wall_x:.2f}, {self.phase1_wall_y:.2f})'
+        )
         self._nav_to_pose_client.wait_for_server()
-        
+
         self.set_and_publish_state('PHASE_1A')
-        
-        target_x = -27.5
-        target_y = -10.25 
 
         goal_msg = NavigateToPose.Goal()
+        goal_msg.behavior_tree = self.forward_bt_xml
         goal_msg.pose.header.frame_id = 'map'
         goal_msg.pose.header.stamp = self.get_clock().now().to_msg()
-        goal_msg.pose.pose.position.x = float(target_x)
-        goal_msg.pose.pose.position.y = float(target_y)
-        goal_msg.pose.pose.orientation = get_quaternion_from_yaw(0.0)
+        goal_msg.pose.pose.position.x = float(self.phase1_wall_x)
+        goal_msg.pose.pose.position.y = float(self.phase1_wall_y)
+        goal_msg.pose.pose.orientation = get_quaternion_from_yaw(self.phase1_wall_yaw)
 
         send_goal_future = self._nav_to_pose_client.send_goal_async(goal_msg)
         send_goal_future.add_done_callback(self._transit_1a_goal_response_callback)
@@ -1017,6 +1105,7 @@ class ZamboniMasterNode(Node):
         goal_handle = future.result()
         if not goal_handle.accepted:
             self.get_logger().error('Phase 1A Goal Rejected!')
+            self.is_running = False
             self.set_and_publish_state('IDLE')
             return
 
@@ -1025,7 +1114,7 @@ class ZamboniMasterNode(Node):
             return
 
         self.nav_goal_handle = goal_handle
-        
+
         get_result_future = goal_handle.get_result_async()
         get_result_future.add_done_callback(self._transit_1a_result_callback)
 
@@ -1036,59 +1125,32 @@ class ZamboniMasterNode(Node):
 
         result = future.result()
         if result.status == GoalStatus.STATUS_SUCCEEDED:
-            self.get_logger().info('Jääkone jäällä. Siirrytään 1B vaiheeseen')
-            self.start_phase_1b_staging()
-
-    # ============================================================
-    # PHASE 1B: NAVIGATE TO STAGING (Center Ice)
-    # ============================================================
-    def start_phase_1b_staging(self):
-        self.set_and_publish_state('PHASE_1B')
-        
-        target_x = -13.0
-        target_y = 0.0 - LANE_SPACING 
-
-        goal_msg = NavigateToPose.Goal()
-        goal_msg.pose.header.frame_id = 'map'
-        goal_msg.pose.header.stamp = self.get_clock().now().to_msg()
-        goal_msg.pose.pose.position.x = float(target_x)
-        goal_msg.pose.pose.position.y = float(target_y)
-        goal_msg.pose.pose.orientation = get_quaternion_from_yaw(0.0)
-
-        send_goal_future = self._nav_to_pose_client.send_goal_async(goal_msg)
-        send_goal_future.add_done_callback(self._transit_1b_goal_response_callback)
-
-    def _transit_1b_goal_response_callback(self, future):
-        goal_handle = future.result()
-        if not goal_handle.accepted:
-            self.set_and_publish_state('IDLE')
-            return
-
-        if self.mission_state in ['PAUSED', 'HALTED']:
-            goal_handle.cancel_goal_async()
-            return
-
-        self.nav_goal_handle = goal_handle
-        
-        get_result_future = goal_handle.get_result_async()
-        get_result_future.add_done_callback(self._transit_1b_result_callback)
-
-    def _transit_1b_result_callback(self, future):
-        self.nav_goal_handle = None
-        if self.mission_state in ['PAUSED', 'HALTED']:
-            return
-
-        result = future.result()
-        if result.status == GoalStatus.STATUS_SUCCEEDED:
-            self.get_logger().info('Vaihe 1B valmis. Valmistaudutaan jäänajoon...')
+            pose = self._get_map_pose()
+            if pose is not None:
+                rx, ry, ryaw = pose
+                dyaw = math.atan2(math.sin(self.phase1_wall_yaw - ryaw), math.cos(self.phase1_wall_yaw - ryaw))
+                self.get_logger().info(
+                    f'Vaihe 1A valmis ({rx:.2f}, {ry:.2f}, yaw={math.degrees(ryaw):.1f} deg | '
+                    f'err dx={self.phase1_wall_x - rx:+.2f} m, dy={self.phase1_wall_y - ry:+.2f} m, '
+                    f'dyaw={math.degrees(dyaw):+.1f} deg). Siirrytään jäänajoon...'
+                )
+            else:
+                self.get_logger().info('Vaihe 1A valmis. Siirrytään jäänajoon...')
             self.start_phase_2_resurfacing()
+        else:
+            self.get_logger().error(f'Vaihe 1A epäonnistui (status: {result.status})')
+            self.publish_zero_velocity()
+            self.is_running = False
+            self.set_and_publish_state('IDLE')
 
     # ============================================================
     # PHASE 2: INITIATING RIGID RESURFACING
     # ============================================================
     def start_phase_2_resurfacing(self):
         self.get_logger().info('Vaihe 2: Jäänajo aloitettu...')
-        px, py, pv = generate_zamboni_path()
+        pose = self._get_map_pose()
+        start_pose_xy = (pose[0], pose[1]) if pose is not None else (self.phase1_wall_x, self.phase1_wall_y)
+        px, py, pv = generate_zamboni_path(start_pose_xy=start_pose_xy)
 
         # Rviz path visualization
         path_msg = Path()
@@ -1128,8 +1190,9 @@ class ZamboniMasterNode(Node):
         self.path_y = np.array(py)
         self.path_v = np.array(pv)
         self.current_path_index = 0
-        self.current_cmd_v = 0.0
-        self.last_cmd_time = None
+        # Seed Pure Pursuit speed from live forward velocity so MPPI -> Phase 2 has no braking jerk
+        self.current_cmd_v = max(0.0, min(STAGING_SPEED, self.last_odom_vx))
+        self.last_cmd_time = self.get_clock().now()
         
         # This unlocks the odom_callback's Phase 2 block!
         self.set_and_publish_state('PHASE_2')
@@ -1215,6 +1278,7 @@ class ZamboniMasterNode(Node):
         self.set_and_publish_state('PHASE_3A')
 
         goal_msg = NavigateToPose.Goal()
+        goal_msg.behavior_tree = self.forward_bt_xml
         goal_msg.pose.header.frame_id = 'map'
         goal_msg.pose.header.stamp = self.get_clock().now().to_msg()
         goal_msg.pose.pose.position.x = float(self.staging_x)
@@ -1492,6 +1556,7 @@ class ZamboniMasterNode(Node):
         self.set_and_publish_state('PHASE_3D')
 
         goal_msg = NavigateToPose.Goal()
+        goal_msg.behavior_tree = self.forward_bt_xml
         goal_msg.pose.header.frame_id = 'map'
         goal_msg.pose.header.stamp = self.get_clock().now().to_msg()
         goal_msg.pose.pose.position.x = float(self.garage_x)
