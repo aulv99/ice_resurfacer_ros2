@@ -1,143 +1,683 @@
 // ==========================================
-// UI VIEW SWITCHER
+// UI VIEW SWITCHER & TOASTS
 // ==========================================
-function switchView(targetViewId) {
-    // 1. Hide all view sections
-    const views = document.querySelectorAll('.view-section');
-    views.forEach(view => {
+function switchView(targetViewId, btnEl) {
+    document.querySelectorAll('.view-section').forEach(view => {
         view.style.display = 'none';
     });
+    const target = document.getElementById(targetViewId);
+    if (target) target.style.display = 'block';
 
-    // 2. Show the requested view
-    document.getElementById(targetViewId).style.display = 'block';
-
-    // 3. Update button styling
-    const buttons = document.querySelectorAll('.nav-btn');
-    buttons.forEach(btn => {
+    document.querySelectorAll('.nav-btn').forEach(btn => {
         btn.classList.remove('active');
     });
+    if (btnEl) btnEl.classList.add('active');
 
-    // Find the button that was clicked and make it active
-    event.currentTarget.classList.add('active');
+    if (targetViewId === 'view-charts') {
+        drawRinkOverlay();
+        drawRobotOnRink();
+    }
 }
 
-// A. Position Chart (Scatter Plot simulating the Rink)
-const ctxPos = document.getElementById('positionChart').getContext('2d');
-const positionChart = new Chart(ctxPos, {
-    type: 'scatter',
-    data: {
-        datasets: [{
-            label: 'Zamboni Path',
-            data: [],
-            borderColor: '#3399FF',
-            backgroundColor: '#3399FF',
-            showLine: false, // Connect the dots!
-            borderWidth: 0,
-            pointRadius: 1,
-            pointHoverRadius: 8
-        }]
-    },
-    options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        scales: {
-            x: { min: -40, max: 40, title: {display: true, text: 'Kaukalon pituus (m)', color: '#aaaaaa'}, 
-            grid: { color: 'rgba(255, 255, 255, 0.1)' }, // Faint white gridlines
-            ticks: { color: '#888888' }
-            },
-            y: { min: -20, max: 20, title: {display: true, text: 'Kaukalon leveys (m)', color: '#aaaaaa'}, 
-            grid: { color: 'rgba(255, 255, 255, 0.1)' }, 
-            ticks: { color: '#888888' }
-            }
-        },
-        plugins: { legend: { display: false } },
-        animation: false // Turn off animation for snappy real-time updates
-    }
-});
+function showToast(message, type = 'info') {
+    const container = document.getElementById('toast-container');
+    if (!container) return;
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type}`;
+    toast.innerText = message;
+    container.appendChild(toast);
+    setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity 0.25s ease';
+        setTimeout(() => toast.remove(), 260);
+    }, 3200);
+}
 
-// B. Velocity Chart (Line Chart over time)
+// ==========================================
+// VELOCITY TREND CHART (DUAL-LINE, 4 Hz)
+// ==========================================
+const VEL_HISTORY_LEN = 160; // 40 seconds @ 4 Hz
 const ctxVel = document.getElementById('velocityChart').getContext('2d');
 const velocityChart = new Chart(ctxVel, {
     type: 'line',
     data: {
-        labels: Array(20).fill(''), // 20 blank X-axis labels
-        datasets: [{
-            label: 'Velocity',
-            data: Array(20).fill(0),
-            borderColor: '#00E676', /* Neon Green Line */
-            backgroundColor: 'rgba(0, 230, 118, 0.1)',
-            borderWidth: 3,
-            tension: 0.1,
-            pointRadius: 0
-        }]
+        labels: Array(VEL_HISTORY_LEN).fill(''),
+        datasets: [
+            {
+                label: 'Todellinen (km/h)',
+                data: Array(VEL_HISTORY_LEN).fill(0),
+                borderColor: '#00E676',
+                backgroundColor: 'rgba(0, 230, 118, 0.10)',
+                fill: true,
+                borderWidth: 2.5,
+                tension: 0.2,
+                pointRadius: 0
+            },
+            {
+                label: 'Ohjaus (km/h)',
+                data: Array(VEL_HISTORY_LEN).fill(0),
+                borderColor: '#58a6ff',
+                borderDash: [5, 4],
+                fill: false,
+                borderWidth: 2,
+                tension: 0.1,
+                pointRadius: 0
+            }
+        ]
     },
     options: {
         responsive: true,
         maintainAspectRatio: false,
         scales: {
-            y: { 
-                min: 0, max: 8, 
-                title: {display: true, text: 'Nopeus (km/h)', color: '#aaaaaa'},
-                grid: { color: 'rgba(255, 255, 255, 0.1)' },
-                ticks: { color: '#888888' }
+            y: {
+                min: -3,
+                max: 11,
+                title: { display: true, text: 'km/h', color: '#8a8f98' },
+                grid: {
+                    color: (ctx) => ctx.tick && ctx.tick.value === 0
+                        ? 'rgba(255, 255, 255, 0.28)'
+                        : 'rgba(255, 255, 255, 0.07)'
+                },
+                ticks: { color: '#8a8f98', stepSize: 2 }
             },
-            x: { 
-                display: false // Kept hidden as before
-            }
+            x: { display: false }
         },
         plugins: { legend: { display: false } },
         animation: false
     }
 });
 
-// --- 2. MOCK DATA & LOGIC ---
-let isRunning = false;
-let timeTick = 0;
-let waterLevel = 100;
-let pathData = [];
+// ==========================================
+// GLOBAL TELEMETRY & STATE
+// ==========================================
+let latestCmdVelKmh = 0.0;
+let latestOdomVelKmh = 0.0;
+let latestOdomVx = 0.0;
 
-// Global variables for Trend Sampling
-let latestCmdVel = 0.0;
-let latestOdomVel = 0.0;
-let mapResolution = 0.1; // Default 5cm
-let mapOriginX = 0.0;
-let mapOriginY = 0.0;
-let mapWidth = 100;
-let mapHeight = 100;
+let isMissionActive = false;
+let secondsElapsed = 0;
 
+let currentControlMode = 'MANUAL'; // Default safe mode
+let currentOperationState = 'IDLE';
+let lastActivePhase = 'IDLE';
+
+let lidarSafetyStatus = 'CLEAR';
+let visionSafetyStatus = 'CLEAR';
+
+// Rink geometry constants (matches autonomy_seq.py & rink_map_2cm.yaml)
+const RINK_HALF_LEN = 30.0;
+const RINK_HALF_WID = 15.0;
+const RINK_CORNER_R = 8.5;
+
+let mapResolution = 0.1;
+let mapOriginX = -30.0;
+let mapOriginY = -15.0;
+let mapWidth = 600;
+let mapHeight = 300;
+
+// Smooth map-frame robot pose (AMCL-anchored + 20 Hz EKF interpolation)
+let latestOdomPose = null;
+let mapToOdom = { tx: -34.5, ty: -10.25, dYaw: 0.0 };
+let robotMapPose = { x: -34.5, y: -10.25, yaw: 0.0 };
+
+// Subsystem heartbeats (ms timestamps)
+let rosConnected = false;
+const heartbeats = {
+    ekf: 0,
+    amcl: 0,
+    lidar: 0,
+    yolo: 0,
+    cond: 0
+};
+
+function quatToYaw(q) {
+    return Math.atan2(
+        2.0 * (q.w * q.z + q.x * q.y),
+        1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+    );
+}
+
+function formatDuration(totalSec) {
+    const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+    const secs = String(totalSec % 60).padStart(2, '0');
+    return `${mins}:${secs}`;
+}
+
+function escapeHtml(str) {
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+// ==========================================
+// INDUSTRIAL ALARM MANAGER (ISA-18.2 STYLE)
+// ==========================================
+const alarmListData = [];
+const activeAlarmsByKey = new Map();
+let alarmFilterMode = 'ALL';
+let nextAlarmId = 1;
+
+function raiseStatefulAlarm(key, severity, description, source) {
+    const existing = activeAlarmsByKey.get(key);
+    if (existing && existing.active) {
+        if (existing.desc !== description || existing.severity !== severity) {
+            existing.desc = description;
+            existing.severity = severity;
+            existing.time = new Date().toLocaleTimeString('en-GB', { hour12: false });
+            updateAlarmUI();
+        }
+        return;
+    }
+
+    const entry = {
+        id: nextAlarmId++,
+        key: key,
+        time: new Date().toLocaleTimeString('en-GB', { hour12: false }),
+        severity: severity, // 'CRIT' | 'WARN'
+        desc: description,
+        src: source,
+        active: true,
+        acked: false
+    };
+    activeAlarmsByKey.set(key, entry);
+    alarmListData.unshift(entry);
+    if (alarmListData.length > 80) {
+        const removed = alarmListData.pop();
+        if (removed && activeAlarmsByKey.get(removed.key) === removed) {
+            activeAlarmsByKey.delete(removed.key);
+        }
+    }
+    updateAlarmUI();
+}
+
+function clearStatefulAlarm(key) {
+    const existing = activeAlarmsByKey.get(key);
+    if (existing && existing.active) {
+        existing.active = false;
+        activeAlarmsByKey.delete(key);
+        updateAlarmUI();
+    }
+}
+
+function addTransientAlarm(severity, description, source) {
+    // Anti-spam: skip duplicate if same description+source was logged within last 10s
+    const nowMs = Date.now();
+    const recent = alarmListData.find(
+        a => a.src === source && a.desc === description && (nowMs - (a.createdMs || 0)) < 10000
+    );
+    if (recent) return;
+
+    const entry = {
+        id: nextAlarmId++,
+        key: null,
+        createdMs: nowMs,
+        time: new Date().toLocaleTimeString('en-GB', { hour12: false }),
+        severity: severity,
+        desc: description,
+        src: source,
+        active: false,
+        acked: false
+    };
+    alarmListData.unshift(entry);
+    if (alarmListData.length > 80) alarmListData.pop();
+    updateAlarmUI();
+}
+
+function acknowledgeAlarm(id) {
+    const item = alarmListData.find(a => a.id === id);
+    if (item) {
+        item.acked = true;
+        updateAlarmUI();
+    }
+}
+
+function acknowledgeAllAlarms() {
+    alarmListData.forEach(a => { a.acked = true; });
+    updateAlarmUI();
+}
+
+function clearResolvedAlarms() {
+    for (let i = alarmListData.length - 1; i >= 0; i--) {
+        if (!alarmListData[i].active && alarmListData[i].acked) {
+            alarmListData.splice(i, 1);
+        }
+    }
+    updateAlarmUI();
+}
+
+function setAlarmFilter(mode, btnEl) {
+    alarmFilterMode = mode;
+    document.querySelectorAll('.filter-chip').forEach(b => b.classList.remove('active'));
+    if (btnEl) btnEl.classList.add('active');
+    updateAlarmUI();
+}
+
+function updateAlarmUI() {
+    // Update navigation tab badge
+    const badge = document.getElementById('alarm-badge');
+    const unackedOrActive = alarmListData.filter(a => a.active || !a.acked);
+    const hasCrit = unackedOrActive.some(a => a.severity === 'CRIT');
+    if (badge) {
+        if (unackedOrActive.length > 0) {
+            badge.style.display = 'inline-flex';
+            badge.innerText = unackedOrActive.length;
+            badge.classList.toggle('badge-warn', !hasCrit);
+        } else {
+            badge.style.display = 'none';
+        }
+    }
+
+    const listEl = document.getElementById('alarm-list');
+    if (!listEl) return;
+
+    const filtered = alarmListData.filter(a => {
+        if (alarmFilterMode === 'ACTIVE') return a.active;
+        if (alarmFilterMode === 'UNACK') return !a.acked;
+        return true;
+    });
+
+    if (filtered.length === 0) {
+        listEl.innerHTML = `<li class="alarm-empty">Ei näytettäviä hälytyksiä</li>`;
+        return;
+    }
+
+    listEl.innerHTML = filtered.map(a => {
+        const sevClass = a.severity === 'CRIT' ? 'sev-crit' : 'sev-warn';
+        const stateClass = a.active ? 'is-active' : 'is-resolved';
+        const statusBadge = a.active
+            ? (a.severity === 'CRIT'
+                ? '<span class="alarm-badge badge-active-crit">AKTIIVINEN</span>'
+                : '<span class="alarm-badge badge-active-warn">AKTIIVINEN</span>')
+            : '<span class="alarm-badge badge-cleared">POISTUNUT</span>';
+        const sevLabel = a.severity === 'CRIT'
+            ? '<span class="sev-pill-crit">KRIITTINEN</span>'
+            : '<span class="sev-pill-warn">VAROITUS</span>';
+        const ackCell = a.acked
+            ? '<span class="ack-done">Kuitattu</span>'
+            : `<button class="ack-btn" onclick="acknowledgeAlarm(${a.id})">Kuittaa</button>`;
+
+        return `
+            <li class="alarm-row ${sevClass} ${stateClass}">
+                <span class="alarm-time">${a.time}</span>
+                <span>${statusBadge}</span>
+                <span>${sevLabel}</span>
+                <span class="alarm-desc">${escapeHtml(a.desc)}</span>
+                <span class="alarm-src" title="${escapeHtml(a.src)}">${escapeHtml(a.src)}</span>
+                <span class="alarm-ack-cell">${ackCell}</span>
+            </li>
+        `;
+    }).join('');
+}
+
+// ==========================================
+// SAFETY PILLS, PHASE STEPPER & HEALTH CARDS
+// ==========================================
+function setDiagCard(cardId, valId, level, text) {
+    const card = document.getElementById(cardId);
+    const val = document.getElementById(valId);
+    if (!card || !val) return;
+    card.classList.remove('diag-ok', 'diag-warn', 'diag-err', 'diag-idle');
+    card.classList.add(`diag-${level}`);
+    val.innerText = text;
+}
+
+function updateSafetyPills() {
+    const isRev = (
+        latestOdomVx < -0.05
+        || currentOperationState === 'PHASE_3C'
+        || (currentOperationState === 'PAUSED' && lastActivePhase === 'PHASE_3C')
+    );
+    const dirTag = isRev ? 'REV' : 'FWD';
+
+    const applyPill = (pillId, valId, status, suffix = '') => {
+        const pill = document.getElementById(pillId);
+        const val = document.getElementById(valId);
+        if (!pill || !val) return;
+        pill.classList.remove('status-clear', 'status-caution', 'status-stop');
+        if (status === 'STOP') {
+            pill.classList.add('status-stop');
+            val.innerText = `SEIS${suffix}`;
+        } else if (status === 'CAUTION') {
+            pill.classList.add('status-caution');
+            val.innerText = `VAROITUS${suffix}`;
+        } else {
+            pill.classList.add('status-clear');
+            val.innerText = `VAPAA${suffix}`;
+        }
+    };
+
+    applyPill('pill-lidar', 'pill-lidar-val', lidarSafetyStatus, ` (${dirTag})`);
+    applyPill('pill-yolo', 'pill-yolo-val', visionSafetyStatus, '');
+}
+
+const PHASE_ORDER = ['PHASE_1A', 'PHASE_2', 'PHASE_3A', 'PHASE_3B', 'PHASE_3C', 'PHASE_3D'];
+
+function updatePhaseStepper(state) {
+    const steps = document.querySelectorAll('#phase-stepper .phase-step');
+    const activePhase = (state === 'PAUSED' || state === 'HALTED') ? lastActivePhase : state;
+    const activeIdx = PHASE_ORDER.indexOf(activePhase);
+
+    steps.forEach((el, idx) => {
+        el.classList.remove('step-done', 'step-active', 'step-paused', 'step-halted');
+        if (state === 'IDLE') return;
+        if (idx < activeIdx) {
+            el.classList.add('step-done');
+        } else if (idx === activeIdx) {
+            if (state === 'PAUSED') el.classList.add('step-paused');
+            else if (state === 'HALTED') el.classList.add('step-halted');
+            else el.classList.add('step-active');
+        }
+    });
+}
+
+function updateResourceBar(barId, txtId, pct, warnThresh, critThresh) {
+    const clamped = Math.max(0, Math.min(100, pct));
+    const bar = document.getElementById(barId);
+    const txt = document.getElementById(txtId);
+    if (bar) {
+        bar.style.width = `${clamped.toFixed(0)}%`;
+        bar.classList.toggle('fill-crit', clamped <= critThresh);
+        bar.classList.toggle('fill-warn', clamped > critThresh && clamped <= warnThresh);
+    }
+    if (txt) {
+        txt.innerText = `${clamped.toFixed(0)} %`;
+    }
+}
+
+// ==========================================
+// DIGITAL-TWIN HOCKEY RINK RENDERER
+// ==========================================
+const coverageMapCanvas = document.getElementById('coverageMapCanvas');
+const ctxCoverage = coverageMapCanvas.getContext('2d');
+const rinkOverlayCanvas = document.getElementById('rinkOverlayCanvas');
+const ctxOverlay = rinkOverlayCanvas.getContext('2d');
+const robotCanvas = document.getElementById('robotCanvas');
+const ctxRobot = robotCanvas.getContext('2d');
+
+function worldToCanvas(wx, wy, canvasW, canvasH) {
+    const u = (wx - mapOriginX) / (mapWidth * mapResolution);
+    const v = (wy - mapOriginY) / (mapHeight * mapResolution);
+    return [u * canvasW, canvasH - v * canvasH];
+}
+
+function initBlankRinkCoverage() {
+    const w = coverageMapCanvas.width;
+    const h = coverageMapCanvas.height;
+    const imgData = ctxCoverage.createImageData(w, h);
+    const px = imgData.data;
+
+    for (let gy = 0; gy < h; gy++) {
+        const wy = mapOriginY + gy * mapResolution;
+        const absY = Math.abs(wy);
+        const flippedY = (h - 1) - gy;
+        for (let gx = 0; gx < w; gx++) {
+            const wx = mapOriginX + gx * mapResolution;
+            const absX = Math.abs(wx);
+            let inside = false;
+            if (absX <= RINK_HALF_LEN && absY <= RINK_HALF_WID) {
+                if (absX <= (RINK_HALF_LEN - RINK_CORNER_R) || absY <= (RINK_HALF_WID - RINK_CORNER_R)) {
+                    inside = true;
+                } else {
+                    const d = Math.hypot(absX - (RINK_HALF_LEN - RINK_CORNER_R), absY - (RINK_HALF_WID - RINK_CORNER_R));
+                    if (d <= RINK_CORNER_R) inside = true;
+                }
+            }
+            const idx = (flippedY * w + gx) * 4;
+            if (inside) {
+                px[idx] = 220;
+                px[idx + 1] = 230;
+                px[idx + 2] = 239;
+                px[idx + 3] = 255;
+            } else {
+                px[idx + 3] = 0;
+            }
+        }
+    }
+    ctxCoverage.putImageData(imgData, 0, 0);
+}
+
+function drawRinkOverlay() {
+    const w = rinkOverlayCanvas.width;
+    const h = rinkOverlayCanvas.height;
+    const pxPerM = w / (mapWidth * mapResolution);
+    const ctx = ctxOverlay;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Helper for rounded rink path
+    const traceRinkPath = (insetPx = 0) => {
+        const r = RINK_CORNER_R * pxPerM - insetPx;
+        const x0 = insetPx;
+        const y0 = insetPx;
+        const rw = w - 2 * insetPx;
+        const rh = h - 2 * insetPx;
+        ctx.beginPath();
+        ctx.moveTo(x0 + r, y0);
+        ctx.lineTo(x0 + rw - r, y0);
+        ctx.arcTo(x0 + rw, y0, x0 + rw, y0 + r, r);
+        ctx.lineTo(x0 + rw, y0 + rh - r);
+        ctx.arcTo(x0 + rw, y0 + rh, x0 + rw - r, y0 + rh, r);
+        ctx.lineTo(x0 + r, y0 + rh);
+        ctx.arcTo(x0, y0 + rh, x0, y0 + rh - r, r);
+        ctx.lineTo(x0, y0 + r);
+        ctx.arcTo(x0, y0, x0 + r, y0, r);
+        ctx.closePath();
+    };
+
+    // Clip ice markings inside the rounded boards
+    ctx.save();
+    traceRinkPath(2);
+    ctx.clip();
+
+    // Red goal lines (x = +-26m)
+    ctx.strokeStyle = 'rgba(202, 0, 40, 0.32)';
+    ctx.lineWidth = 2.5;
+    [-26.0, 26.0].forEach(gx => {
+        const [cx] = worldToCanvas(gx, 0, w, h);
+        ctx.beginPath();
+        ctx.moveTo(cx, 0);
+        ctx.lineTo(cx, h);
+        ctx.stroke();
+    });
+
+    // Goal creases (semicircles facing center ice)
+    ctx.fillStyle = 'rgba(56, 152, 236, 0.22)';
+    ctx.strokeStyle = 'rgba(202, 0, 40, 0.42)';
+    ctx.lineWidth = 2;
+    const creaseR = 1.8 * pxPerM;
+    {
+        const [lx, ly] = worldToCanvas(-26.0, 0, w, h);
+        ctx.beginPath();
+        ctx.arc(lx, ly, creaseR, -Math.PI / 2, Math.PI / 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        const [rx, ry] = worldToCanvas(26.0, 0, w, h);
+        ctx.beginPath();
+        ctx.arc(rx, ry, creaseR, Math.PI / 2, -Math.PI / 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+    }
+
+    // Blue lines (x = +-8.5m)
+    ctx.strokeStyle = 'rgba(30, 100, 200, 0.36)';
+    ctx.lineWidth = 5;
+    [-8.5, 8.5].forEach(bx => {
+        const [cx] = worldToCanvas(bx, 0, w, h);
+        ctx.beginPath();
+        ctx.moveTo(cx, 0);
+        ctx.lineTo(cx, h);
+        ctx.stroke();
+    });
+
+    // Center red line
+    const [midX, midY] = worldToCanvas(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(202, 0, 40, 0.40)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(midX, 0);
+    ctx.lineTo(midX, h);
+    ctx.stroke();
+
+    // Center faceoff circle (R = 4.5m)
+    ctx.strokeStyle = 'rgba(30, 100, 200, 0.38)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(midX, midY, 4.5 * pxPerM, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(30, 100, 200, 0.55)';
+    ctx.beginPath();
+    ctx.arc(midX, midY, 0.35 * pxPerM, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4 End-zone faceoff circles (R = 4.5m)
+    const circlePts = [[-20.0, 7.0], [-20.0, -7.0], [20.0, 7.0], [20.0, -7.0]];
+    ctx.strokeStyle = 'rgba(202, 0, 40, 0.30)';
+    ctx.fillStyle = 'rgba(202, 0, 40, 0.42)';
+    ctx.lineWidth = 2;
+    circlePts.forEach(([fx, fy]) => {
+        const [cx, cy] = worldToCanvas(fx, fy, w, h);
+        ctx.beginPath();
+        ctx.arc(cx, cy, 4.5 * pxPerM, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx, cy, 0.32 * pxPerM, 0, Math.PI * 2);
+        ctx.fill();
+    });
+
+    ctx.restore();
+
+    // Outer dasher boards rim
+    traceRinkPath(2);
+    ctx.strokeStyle = 'rgba(161, 185, 206, 0.85)';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Highlight garage gate opening on west boards (x = -30, y in [-12.25, -8.27])
+    const [gxTop, gyTop] = worldToCanvas(-30.0, -8.27, w, h);
+    const [, gyBot] = worldToCanvas(-30.0, -12.25, w, h);
+    ctx.strokeStyle = '#ffb300';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(gxTop + 2, gyTop);
+    ctx.lineTo(gxTop + 2, gyBot);
+    ctx.stroke();
+}
+
+function drawRobotOnRink() {
+    const w = robotCanvas.width;
+    const h = robotCanvas.height;
+    const pxPerM = w / (mapWidth * mapResolution);
+    const ctx = ctxRobot;
+
+    ctx.clearRect(0, 0, w, h);
+
+    const { x, y, yaw } = robotMapPose;
+    // Skip drawing if machine is far outside the rink (in snow pit / deep garage)
+    if (x < mapOriginX - 4.0 || x > mapOriginX + mapWidth * mapResolution + 4.0) return;
+
+    const [px, py] = worldToCanvas(x, y, w, h);
+
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(-yaw);
+
+    // Safety status halo when CAUTION or STOP is active
+    const effWorst = (lidarSafetyStatus === 'STOP' || visionSafetyStatus === 'STOP')
+        ? 'STOP'
+        : ((lidarSafetyStatus === 'CAUTION' || visionSafetyStatus === 'CAUTION') ? 'CAUTION' : 'CLEAR');
+    if (effWorst !== 'CLEAR') {
+        ctx.fillStyle = effWorst === 'STOP' ? 'rgba(255, 23, 68, 0.28)' : 'rgba(255, 179, 0, 0.25)';
+        ctx.beginPath();
+        ctx.ellipse(0.5 * pxPerM, 0, 2.8 * pxPerM, 1.65 * pxPerM, 0, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    // Rear conditioner (x in [-1.47, -0.71], width 2.13m)
+    const condW = 0.75 * pxPerM;
+    const condH = 2.13 * pxPerM;
+    ctx.fillStyle = '#1b365d';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(-1.47 * pxPerM, -condH / 2, condW, condH);
+    ctx.strokeRect(-1.47 * pxPerM, -condH / 2, condW, condH);
+
+    // Main Zamboni body (x in [-0.71, +2.62], width 1.60m)
+    const bodyL = 3.33 * pxPerM;
+    const bodyW = 1.60 * pxPerM;
+    ctx.fillStyle = '#f4f7fa';
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-0.71 * pxPerM, -bodyW / 2, bodyL, bodyW, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cab / front accent stripe & heading chevron
+    ctx.fillStyle = '#2563eb';
+    ctx.fillRect(-0.65 * pxPerM, -bodyW * 0.42, 0.85 * pxPerM, bodyW * 0.84);
+
+    ctx.fillStyle = '#ff1744';
+    ctx.beginPath();
+    ctx.moveTo(2.45 * pxPerM, 0);
+    ctx.lineTo(1.75 * pxPerM, 0.36 * pxPerM);
+    ctx.lineTo(1.75 * pxPerM, -0.36 * pxPerM);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+}
 
 // ==========================================
 // ROS 2 CONNECTION MANAGER
 // ==========================================
 const ros = new ROSLIB.Ros({
-    url : 'ws://localhost:9090'
+    url: 'ws://localhost:9090'
 });
 
 ros.on('connection', () => {
-    console.log('Connected to websocket server.');
-    document.getElementById('val-nav').innerText = "Yhdistetty";
-    document.getElementById('val-nav').style.color = "#00E676"; // Neon Green
+    rosConnected = true;
+    console.log('Connected to rosbridge websocket server.');
+    const navEl = document.getElementById('val-nav');
+    if (navEl) {
+        navEl.innerText = 'Yhdistetty';
+        navEl.style.color = '#00E676';
+    }
+    setDiagCard('diag-ros', 'diag-ros-val', 'ok', 'Yhdistetty');
+    clearStatefulAlarm('ros_disconnected');
 });
 
 ros.on('error', (error) => {
-    console.log('Error connecting to websocket server: ', error);
-    document.getElementById('val-nav').innerText = "Kommunikaatiovirhe";
-    document.getElementById('val-nav').style.color = "#ff1744"; // Red
+    rosConnected = false;
+    console.log('Error connecting to websocket server:', error);
+    const navEl = document.getElementById('val-nav');
+    if (navEl) {
+        navEl.innerText = 'Kommunikaatiovirhe';
+        navEl.style.color = '#ff1744';
+    }
+    setDiagCard('diag-ros', 'diag-ros-val', 'err', 'Virhe');
+    raiseStatefulAlarm('ros_disconnected', 'CRIT', 'Yhteys ROS Bridge -palvelimeen katkesi', 'rosbridge');
 });
 
 ros.on('close', () => {
+    rosConnected = false;
     console.log('Connection to websocket server closed.');
-    document.getElementById('val-nav').innerText = "Ei yhteyttä";
-    document.getElementById('val-nav').style.color = "#888";
+    const navEl = document.getElementById('val-nav');
+    if (navEl) {
+        navEl.innerText = 'Ei yhteyttä';
+        navEl.style.color = '#888';
+    }
+    setDiagCard('diag-ros', 'diag-ros-val', 'err', 'Ei yhteyttä');
+    raiseStatefulAlarm('ros_disconnected', 'CRIT', 'ROS Bridge -yhteys suljettu', 'rosbridge');
 });
 
 // ==========================================
-// CONTROL MODES & TELEOP
+// CONTROL MODES & TELEOP (SEKVENSSI INTERLOCKS)
 // ==========================================
-let currentControlMode = 'MANUAL'; // Default for safety
-let currentOperationState = 'IDLE';
-
-// The Teleop Publisher
 const cmdVelPub = new ROSLIB.Topic({
     ros: ros,
     name: '/cmd_vel',
@@ -146,10 +686,9 @@ const cmdVelPub = new ROSLIB.Topic({
 
 function publishTeleop(linear, angular) {
     if (currentControlMode === 'AUTO') {
-        console.warn("Teleop blocked: System is in AUTO mode.");
+        showToast('Manuaaliajo estetty: Järjestelmä on automaattitilassa.', 'warn');
         return;
     }
-    
     const twist = new ROSLIB.Message({
         linear: { x: linear, y: 0.0, z: 0.0 },
         angular: { x: 0.0, y: 0.0, z: angular }
@@ -159,336 +698,360 @@ function publishTeleop(linear, angular) {
 
 function setControlMode(mode) {
     if (mode === 'MANUAL' && currentOperationState !== 'IDLE' && currentOperationState !== 'HALTED') {
-        console.warn("Manual mode locked: Active sequence in progress!");
-        return; 
+        showToast('Pysäytä jäänajo vaihtaaksesi manuaalitilaan.', 'warn');
+        return;
     }
 
-
     currentControlMode = mode;
-    
+
     const btnAuto = document.getElementById('btn-mode-auto');
     const btnManual = document.getElementById('btn-mode-manual');
     const btnStart = document.getElementById('btn-start');
     const teleopBtns = document.querySelectorAll('.teleop-btn');
 
     if (mode === 'AUTO') {
-        // Highlight Auto, unhighlight Manual
         btnAuto.classList.add('active-mode');
         btnManual.classList.remove('active-mode');
-        
-        // Enable Start Sequence button
-        btnStart.disabled = false;
+        btnStart.disabled = (currentOperationState !== 'IDLE');
         btnStart.style.backgroundColor = '#00E676';
         btnStart.style.color = '#111';
-
-        // Disable all Teleop buttons
-        teleopBtns.forEach(btn => btn.disabled = true);
-        
+        teleopBtns.forEach(btn => { btn.disabled = true; });
     } else if (mode === 'MANUAL') {
-        // Highlight Manual, unhighlight Auto
         btnManual.classList.add('active-mode');
         btnAuto.classList.remove('active-mode');
-        
-        // Disable Start Sequence button
         btnStart.disabled = true;
-        btnStart.style.backgroundColor = ''; // Reset to CSS default
-
-        // Enable all Teleop buttons
-        teleopBtns.forEach(btn => btn.disabled = false);
+        btnStart.style.backgroundColor = '';
+        btnStart.style.color = '';
+        teleopBtns.forEach(btn => { btn.disabled = false; });
     }
 }
 
-// ------------------------------------------
-// ROS 2 Services (Start sequence)
-// ------------------------------------------
-const startService = new ROSLIB.Service({
-    ros: ros,
-    name: '/start_sequence',
-    serviceType: 'std_srvs/srv/Trigger' 
-});
-
-const stopService = new ROSLIB.Service({
-    ros: ros,
-    name: '/stop_sequence',
-    serviceType: 'std_srvs/srv/Trigger'
-});
-
-const resetService = new ROSLIB.Service({
-    ros: ros,
-    name: '/reset_zamboni',
-    serviceType: 'std_srvs/srv/Trigger',
-});
-
-const pauseService = new ROSLIB.Service({
-    ros: ros,
-    name: '/pause_sequence',
-    serviceType: 'std_srvs/srv/Trigger'
-});
-
-const resumeService = new ROSLIB.Service({
-    ros: ros,
-    name: '/resume_sequence',
-    serviceType: 'std_srvs/srv/Trigger'
-});
+// ==========================================
+// ROS 2 OPERATION SERVICES
+// ==========================================
+const startService = new ROSLIB.Service({ ros, name: '/start_sequence', serviceType: 'std_srvs/srv/Trigger' });
+const stopService  = new ROSLIB.Service({ ros, name: '/stop_sequence',  serviceType: 'std_srvs/srv/Trigger' });
+const resetService = new ROSLIB.Service({ ros, name: '/reset_zamboni',  serviceType: 'std_srvs/srv/Trigger' });
+const pauseService = new ROSLIB.Service({ ros, name: '/pause_sequence', serviceType: 'std_srvs/srv/Trigger' });
+const resumeService = new ROSLIB.Service({ ros, name: '/resume_sequence', serviceType: 'std_srvs/srv/Trigger' });
 
 function callOperationService(command) {
-    const request = new ROSLIB.ServiceRequest({}); 
+    const request = new ROSLIB.ServiceRequest({});
 
     if (command === 'START') {
-        // Hard-block in JavaScript just in case the HTML disabled attribute fails
         if (currentControlMode === 'MANUAL') {
-            alert("Aloitus estetty: Järjestelmä on manuaalitilassa.");
+            showToast('Aloitus estetty: Järjestelmä on manuaalitilassa.', 'warn');
             return;
         }
-
         startService.callService(request, (result) => {
-            console.log("Start Response:", result);
             if (result.success) {
-                document.getElementById('val-op').style.color = "#00E676";
-                alert("Jäänajo aloitettu") 
+                document.getElementById('val-op').style.color = '#00E676';
+                showToast('Jäänajo aloitettu.', 'success');
             } else {
-                alert("START FAILED: " + result.message);
+                showToast('Aloitus estetty: ' + result.message, 'error');
             }
         });
-    }
-    else if (command === 'STOP') {
-        // STOP is universally allowed regardless of mode
+    } else if (command === 'STOP') {
         stopService.callService(request, (result) => {
-            console.log("Stop Response:", result);
             if (result.success) {
-                document.getElementById('val-op').style.color = "#ff1744"; 
-                alert("Hätäseis");
+                document.getElementById('val-op').style.color = '#ff1744';
+                showToast('Hätäseis aktivoitu!', 'error');
+            } else {
+                showToast(result.message, 'warn');
             }
         });
-        
-        // As a safety measure, force vehicle to 0 velocity immediately
-        // if (currentControlMode === 'MANUAL') {
-        //     publishTeleop(0.0, 0.0);
-        // }
-
-    }
-    else if (command === 'RESET') {
+    } else if (command === 'RESET') {
         resetService.callService(request, (result) => {
-            console.log("Reset Response:", result);
             if (result.success) {
-                alert("Järjestelmä nollattu.");
+                showToast('Järjestelmä nollattu ja valmiudessa.', 'success');
             } else {
-                alert("Nollaus estetty " + result.message);
+                showToast('Nollaus estetty: ' + result.message, 'warn');
             }
         });
-    }
-    else if (command === 'PAUSE') {
+    } else if (command === 'PAUSE') {
         pauseService.callService(request, (result) => {
-            console.log("Pause Response:", result);
             if (result.success) {
-                alert("Jäänajo keskeytetty");
+                showToast('Jäänajo tauotettu.', 'warn');
             } else {
-                alert("Tauko estetty: " + result.message);
+                showToast('Tauko estetty: ' + result.message, 'warn');
             }
         });
-    }
-    else if(command === 'RESUME') {
-        resumeService.callService(request, (result) =>{
-            console.log("REsume Response:", result);
+    } else if (command === 'RESUME') {
+        resumeService.callService(request, (result) => {
             if (result.success) {
-                document.getElementById('val-op').style.color = "#00E676";
-                alert("Jäänajo jatkuu");
+                document.getElementById('val-op').style.color = '#00E676';
+                showToast('Jäänajo jatkuu.', 'success');
             } else {
-                alert("Jatkaminen estetty: " + result.message);
+                showToast('Jatkaminen estetty: ' + result.message, 'error');
             }
         });
     }
 }
 
-// Initialize the UI safely to Manual on boot
-window.onload = () => {
-    setControlMode('MANUAL');
-};
-
+// ==========================================
+// MISSION STATE LISTENER
+// ==========================================
 const stateListener = new ROSLIB.Topic({
-    ros : ros,
-    name : '/mission_state',
-    messageType : 'std_msgs/String'
+    ros: ros,
+    name: '/mission_state',
+    messageType: 'std_msgs/String'
 });
 
 const stateDict = {
-    "IDLE": "Valmiudessa",
-    "PHASE_1A": "1A: Ajetaan jäälle",
-    "PHASE_1B": "1B: Jäänajon valmistelu",
-    "PHASE_2": "2: Jäänajo",
-    "PHASE_3A": "3A: Ajetaan pois jäältä",
-    "PHASE_3B": "3B: Ajetaan lumentyhjäyspaikalle",
-    "PHASE_3C": "3C: Peruutetaan pois lumentyhjäyspaikalta",
-    "PHASE_3D": "3D: Ajetaan takaisin talliin",
-    "HALTED": "Hätäseis",
-    "PAUSED": "Tauko"
+    'IDLE': 'Valmiudessa',
+    'PHASE_1A': '1A: Ajetaan jäälle',
+    'PHASE_2': '2: Jäänajo',
+    'PHASE_3A': '3A: Ajetaan pois jäältä',
+    'PHASE_3B': '3B: Lumentyhjäyspaikalle',
+    'PHASE_3C': '3C: Peruutus lumikasalta',
+    'PHASE_3D': '3D: Ajetaan talliin',
+    'HALTED': 'Hätäseis',
+    'PAUSED': 'Tauko'
 };
 
 stateListener.subscribe((message) => {
-    let operationState = message.data;
+    const operationState = message.data;
+    const prevState = currentOperationState;
     currentOperationState = operationState;
-    // Look up the phase in the dictionary. 
-    // The " || 'Virhe' " part is a fallback: if the state isn't found, it defaults to 'Virhe'.
-    let operaatio = stateDict[operationState] || "Virhe";
-    document.getElementById('val-op').innerText = operaatio;
 
-    const btnReset = document.getElementById('btn-reset');
+    if (PHASE_ORDER.includes(operationState)) {
+        lastActivePhase = operationState;
+    } else if (operationState === 'IDLE') {
+        lastActivePhase = 'IDLE';
+    }
+
+    // Track mission timer cleanly
+    if (operationState === 'PHASE_1A' && (prevState === 'IDLE' || prevState === 'HALTED')) {
+        secondsElapsed = 0;
+    }
+    isMissionActive = PHASE_ORDER.includes(operationState);
+    if (operationState === 'IDLE') {
+        isMissionActive = false;
+    }
+
+    const stateText = stateDict[operationState] || operationState;
+    const opEl = document.getElementById('val-op');
+    if (opEl) {
+        opEl.innerText = stateText;
+        if (operationState === 'HALTED') opEl.style.color = '#ff1744';
+        else if (operationState === 'PAUSED') opEl.style.color = '#ffb300';
+        else if (isMissionActive) opEl.style.color = '#00E676';
+        else opEl.style.color = '#d9d9d9';
+    }
+    const rinkPhase = document.getElementById('rink-phase-val');
+    if (rinkPhase) rinkPhase.innerText = stateText;
+
+    // Stateful alarms for HALTED & PAUSED
+    if (operationState === 'HALTED') {
+        raiseStatefulAlarm('estop_halted', 'CRIT', 'Hätäseis aktivoitu — kuittaa tallissa', 'Zamboni_AI');
+    } else {
+        clearStatefulAlarm('estop_halted');
+    }
+
+    if (operationState === 'PAUSED') {
+        raiseStatefulAlarm('mission_paused', 'WARN', 'Sekvenssi tauotettu (odottaa jatkamista)', 'Zamboni_AI');
+    } else {
+        clearStatefulAlarm('mission_paused');
+    }
+
+    updatePhaseStepper(operationState);
+    updateSafetyPills();
+
+    // Sequence page interlock buttons
+    const btnReset  = document.getElementById('btn-reset');
     const btnManual = document.getElementById('btn-mode-manual');
-    const btnStart = document.getElementById('btn-start');
-    const btnPause = document.getElementById('btn-pause');
+    const btnStart  = document.getElementById('btn-start');
+    const btnPause  = document.getElementById('btn-pause');
     const btnResume = document.getElementById('btn-resume');
 
-    // state based safety checks
     if (btnReset) {
         if (operationState === 'HALTED') {
             btnReset.disabled = false;
             btnReset.style.backgroundColor = '#ffeb3b';
             btnReset.style.color = '#111';
         } else {
-            // Lock the button and strip the inline colors (CSS will take over and gray it out)
             btnReset.disabled = true;
             btnReset.style.backgroundColor = '';
-        }
-    }
-    if (btnManual) {
-        if (operationState === 'IDLE' || operationState === 'HALTED') {
-            // Unlock manual mode
-            btnManual.disabled = false; 
-            btnManual.title = ""; // Clear tooltip
-        } else {
-            // Sequence is running (Phases 1-3). Lock manual mode!
-            btnManual.disabled = true;
-            btnManual.title = "Pysäytä jäänajo vaihtaaksesi manuaalitilaan"; // Helpful tooltip
-        }
-    }
-    if (btnStart) {
-        if (operationState === 'IDLE') {
-            btnStart.disabled = false;
-        } else {
-            btnStart.disabled = true;
+            btnReset.style.color = '';
         }
     }
 
-    // PAUSE & RESUME LOGIC
+    if (btnManual) {
+        if (operationState === 'IDLE' || operationState === 'HALTED') {
+            btnManual.disabled = false;
+            btnManual.title = '';
+        } else {
+            btnManual.disabled = true;
+            btnManual.title = 'Pysäytä jäänajo vaihtaaksesi manuaalitilaan';
+        }
+    }
+
+    if (btnStart) {
+        btnStart.disabled = !(operationState === 'IDLE' && currentControlMode === 'AUTO');
+    }
+
     if (btnPause && btnResume) {
         if (operationState === 'PAUSED') {
-            // Hide Pause, Show Resume
             btnPause.style.display = 'none';
             btnResume.style.display = 'inline-block';
             btnResume.disabled = false;
         } else {
-            // Show Pause, Hide Resume
             btnResume.style.display = 'none';
             btnPause.style.display = 'inline-block';
-            
-            // Disable Pause if IDLE or HALTED
             if (operationState === 'IDLE' || operationState === 'HALTED') {
                 btnPause.disabled = true;
-                btnPause.style.backgroundColor = ''; // Use CSS default gray
+                btnPause.style.backgroundColor = '';
+                btnPause.style.color = '';
             } else {
-                // Enable Pause during active sequence (Phases 1-3)
                 btnPause.disabled = false;
-                btnPause.style.backgroundColor = '#ffb300'; // Amber warning color
+                btnPause.style.backgroundColor = '#ffb300';
                 btnPause.style.color = '#111';
             }
         }
     }
 });
 
+// ==========================================
+// VELOCITY, ODOMETRY & AMCL LISTENERS
+// ==========================================
 const velocityListener = new ROSLIB.Topic({
-    ros : ros,
-    name : '/cmd_vel',
-    messageType : 'geometry_msgs/Twist'
+    ros: ros,
+    name: '/cmd_vel',
+    messageType: 'geometry_msgs/Twist'
 });
 
 velocityListener.subscribe((message) => {
-    // 1. Update text UI
-    let currentVel = message.linear.x;
-    document.getElementById('val-lin-vel').innerText = currentVel.toFixed(2) + " m/s";
-    latestCmdVel = 3.6 * currentVel;
+    const currentVel = message.linear.x;
+    const el = document.getElementById('val-lin-vel');
+    if (el) el.innerText = `${currentVel.toFixed(2)} m/s`;
+    latestCmdVelKmh = 3.6 * currentVel;
 });
 
 const odomListener = new ROSLIB.Topic({
-    ros : ros,
-    name : '/odometry/filtered',
-    messageType : 'nav_msgs/Odometry'
+    ros: ros,
+    name: '/odometry/filtered',
+    messageType: 'nav_msgs/Odometry'
 });
 
 odomListener.subscribe((message) => {
-    // 1. Raw ROS Coordinates
-    let rawX = message.pose.pose.position.x;
-    let rawY = message.pose.pose.position.y;
+    heartbeats.ekf = Date.now();
+    clearStatefulAlarm('ekf_timeout');
 
-    // 2. Update the Text UI
-    let realVel = message.twist.twist.linear.x * 3.6;
-    document.getElementById('val-fb-vel').innerText = realVel.toFixed(2) + " km/h";  
+    const ox = message.pose.pose.position.x;
+    const oy = message.pose.pose.position.y;
+    const oyaw = quatToYaw(message.pose.pose.orientation);
+    latestOdomPose = { x: ox, y: oy, yaw: oyaw };
 
-    // ==========================================
-    // 3. MAIN PAGE: SCATTER PLOT
-    // ==========================================
-    let plotX = rawX - 34.5;
-    let plotY = rawY - 10.25;
+    latestOdomVx = message.twist.twist.linear.x;
+    latestOdomVelKmh = latestOdomVx * 3.6;
 
-    let posData = positionChart.data.datasets[0].data;
-    posData.push({x: plotX, y: plotY});
-    if (posData.length > 10000) {
-        posData.shift(); 
-    }
-    positionChart.update(); 
+    const velEl = document.getElementById('val-fb-vel');
+    if (velEl) velEl.innerText = `${latestOdomVelKmh.toFixed(1)} km/h`;
 
-    // ==========================================
-    // 4. KAAVIOT PAGE: LIVE ZAMBONI ICON
-    // ==========================================
-    const robotCanvas = document.getElementById('robotCanvas');
-    
-    if (robotCanvas) {
-        const ctxRobot = robotCanvas.getContext('2d');
+    // Transform smooth EKF pose into map frame via latest AMCL map->odom anchor
+    const c = Math.cos(mapToOdom.dYaw);
+    const s = Math.sin(mapToOdom.dYaw);
+    robotMapPose.x = ox * c - oy * s + mapToOdom.tx;
+    robotMapPose.y = ox * s + oy * c + mapToOdom.ty;
+    robotMapPose.yaw = oyaw + mapToOdom.dYaw;
 
-        // Convert ROS Meters to Canvas Pixels
-        let pixelX = (plotX - mapOriginX) / mapResolution;
-        
-        // Flip the Y-axis!
-        let pixelY = mapHeight - ((plotY - mapOriginY) / mapResolution);
-
-        // Clear the previous frame
-        ctxRobot.clearRect(0, 0, mapWidth, mapHeight);
-
-        // Extract Yaw (rotation)
-        let q = message.pose.pose.orientation;
-        let yaw = Math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
-
-        // Draw the Red Triangle Icon
-        ctxRobot.save();
-        ctxRobot.translate(pixelX, pixelY);
-        ctxRobot.rotate(-yaw); 
-
-        ctxRobot.fillStyle = '#ff1744'; 
-        ctxRobot.beginPath();
-        ctxRobot.moveTo(8, 0);     
-        ctxRobot.lineTo(-6, 5);    
-        ctxRobot.lineTo(-6, -5);   
-        ctxRobot.fill();
-        ctxRobot.restore();
-    }
-    
-    latestOdomVel = realVel;
+    drawRobotOnRink();
 });
-// ==========================================
-// Occupancy Grid
-// ==========================================
-const coverageMapCanvas = document.getElementById('coverageMapCanvas');
-const ctxCoverage = coverageMapCanvas.getContext('2d');
 
+const amclListener = new ROSLIB.Topic({
+    ros: ros,
+    name: '/amcl_pose',
+    messageType: 'geometry_msgs/PoseWithCovarianceStamped'
+});
+
+amclListener.subscribe((message) => {
+    heartbeats.amcl = Date.now();
+    const mx = message.pose.pose.position.x;
+    const my = message.pose.pose.position.y;
+    const myaw = quatToYaw(message.pose.pose.orientation);
+
+    robotMapPose.x = mx;
+    robotMapPose.y = my;
+    robotMapPose.yaw = myaw;
+
+    // Update rigid map->odom anchor so 20 Hz odom stays locked to AMCL
+    if (latestOdomPose) {
+        const dYaw = Math.atan2(
+            Math.sin(myaw - latestOdomPose.yaw),
+            Math.cos(myaw - latestOdomPose.yaw)
+        );
+        const c = Math.cos(dYaw);
+        const s = Math.sin(dYaw);
+        mapToOdom.dYaw = dYaw;
+        mapToOdom.tx = mx - (latestOdomPose.x * c - latestOdomPose.y * s);
+        mapToOdom.ty = my - (latestOdomPose.x * s + latestOdomPose.y * c);
+    }
+
+    drawRobotOnRink();
+});
+
+// ==========================================
+// SAFETY LISTENERS (LiDAR & YOLO)
+// ==========================================
+const lidarSafetyListener = new ROSLIB.Topic({
+    ros: ros,
+    name: '/safety_status',
+    messageType: 'std_msgs/String'
+});
+
+lidarSafetyListener.subscribe((message) => {
+    heartbeats.lidar = Date.now();
+    lidarSafetyStatus = message.data || 'CLEAR';
+    updateSafetyPills();
+
+    if (lidarSafetyStatus === 'STOP') {
+        raiseStatefulAlarm('lidar_stop', 'CRIT', 'LiDAR: Este pysäytysalueella!', 'obstacle_detection');
+        clearStatefulAlarm('lidar_caution');
+    } else if (lidarSafetyStatus === 'CAUTION') {
+        clearStatefulAlarm('lidar_stop');
+        raiseStatefulAlarm('lidar_caution', 'WARN', 'LiDAR: Este varoitusalueella — nopeutta laskettu', 'obstacle_detection');
+    } else {
+        clearStatefulAlarm('lidar_stop');
+        clearStatefulAlarm('lidar_caution');
+    }
+});
+
+const visionSafetyListener = new ROSLIB.Topic({
+    ros: ros,
+    name: '/vision_safety',
+    messageType: 'std_msgs/String'
+});
+
+visionSafetyListener.subscribe((message) => {
+    heartbeats.yolo = Date.now();
+    visionSafetyStatus = message.data || 'CLEAR';
+    updateSafetyPills();
+
+    if (visionSafetyStatus === 'STOP') {
+        raiseStatefulAlarm('vision_stop', 'CRIT', 'YOLO: Ihminen vaarallisen lähellä!', 'vision_node');
+        clearStatefulAlarm('vision_caution');
+    } else if (visionSafetyStatus === 'CAUTION') {
+        clearStatefulAlarm('vision_stop');
+        raiseStatefulAlarm('vision_caution', 'WARN', 'YOLO: Ihminen havaittu kamerakuvassa', 'vision_node');
+    } else {
+        clearStatefulAlarm('vision_stop');
+        clearStatefulAlarm('vision_caution');
+    }
+});
+
+// ==========================================
+// ICE COVERAGE MAP & PERCENTAGE
+// ==========================================
 const gridListener = new ROSLIB.Topic({
-    ros : ros,
-    name : '/ice_coverage_map',
-    messageType : 'nav_msgs/OccupancyGrid'
+    ros: ros,
+    name: '/ice_coverage_map',
+    messageType: 'nav_msgs/OccupancyGrid'
 });
 
 gridListener.subscribe((message) => {
     const width = message.info.width;
     const height = message.info.height;
-    const data = message.data; // 1D array of int8 values
+    const data = message.data;
 
     mapResolution = message.info.resolution;
     mapOriginX = message.info.origin.position.x;
@@ -496,133 +1059,41 @@ gridListener.subscribe((message) => {
     mapWidth = width;
     mapHeight = height;
 
-    // 1. Adjust internal canvas resolution to match the ROS grid exactly
     if (coverageMapCanvas.width !== width || coverageMapCanvas.height !== height) {
         coverageMapCanvas.width = width;
         coverageMapCanvas.height = height;
-
-        const robotCanvas = document.getElementById('robotCanvas');
-        robotCanvas.width = width;
-        robotCanvas.height = height;
-    
+        drawRinkOverlay();
     }
 
-    // 2. Create an ImageData object to manipulate pixels directly
     const imgData = ctxCoverage.createImageData(width, height);
-    const pixelData = imgData.data; // This is a 1D array of RGBA values (4 bytes per pixel)
+    const pixelData = imgData.data;
 
-    // 3. Loop through the ROS Occupancy Grid data
     for (let i = 0; i < data.length; i++) {
         const gridValue = data[i];
-
-        // Determine X, Y coordinates in the ROS grid
         const x = i % width;
         const y = Math.floor(i / width);
-        
-        // ROS grids have origin at bottom-left, Canvas is top-left.
-        // We MUST flip the Y axis so the map draws right-side up!
         const flippedY = (height - 1) - y;
-        
-        // Calculate the starting index for this pixel in the RGBA array
         const pixelIndex = (flippedY * width + x) * 4;
 
-        // 4. Color Assignment
         if (gridValue === -1) {
-            // Unknown / Outside map (Dark Grey to match the panel background)
-            pixelData[pixelIndex] = 28;      // R
-            pixelData[pixelIndex + 1] = 28;  // G
-            pixelData[pixelIndex + 2] = 30;  // B
-            pixelData[pixelIndex + 3] = 255; // Alpha (Opacity)
-            
+            // Transparent outside rink so dark stage frame shows cleanly
+            pixelData[pixelIndex + 3] = 0;
         } else if (gridValue === 0) {
-            // Free space / Untreated Ice (Light icy white)
-            pixelData[pixelIndex] = 230;    
-            pixelData[pixelIndex + 1] = 235;
-            pixelData[pixelIndex + 2] = 240;
+            // Uncleaned frosted ice (#dce6ef)
+            pixelData[pixelIndex] = 220;
+            pixelData[pixelIndex + 1] = 230;
+            pixelData[pixelIndex + 2] = 239;
             pixelData[pixelIndex + 3] = 255;
-            
         } else {
-            // Covered/Occupied (alkuAI Blue - #a1b9ce)
-            pixelData[pixelIndex] = 161;     
-            pixelData[pixelIndex + 1] = 185;
-            pixelData[pixelIndex + 2] = 206;
+            // Freshly resurfaced glacial blue (#56a8dc)
+            pixelData[pixelIndex] = 86;
+            pixelData[pixelIndex + 1] = 168;
+            pixelData[pixelIndex + 2] = 220;
             pixelData[pixelIndex + 3] = 255;
         }
     }
 
-    // 5. Draw the generated image array directly to the canvas
     ctxCoverage.putImageData(imgData, 0, 0);
-});
-
-
-// Conditioner state
-const conditionerListener = new ROSLIB.Topic({
-    ros : ros,
-    name: '/conditioner_controller/controller_state',
-    messageType : 'control_msgs/JointTrajectoryControllerState'
-});
-
-conditionerListener.subscribe((message) => {
-    let condPos = message.feedback.positions[0];
-
-    // state logic
-    let stateText = "Asentovirhe"
-    if (condPos > 0.1) {
-        stateText = "Alhaalla"
-    } else {
-        stateText = "Ylhäällä"
-    }
-    document.getElementById('val-cond').innerText = stateText;
-});
-
-// Water valve state
-const valveListener = new ROSLIB.Topic({
-    ros : ros,
-    name: '/water_valve_controller/commands',
-    messageType: 'std_msgs/Float64MultiArray'
-});
-
-valveListener.subscribe((message) => {
-    let valvePos = message.data[0];
-
-    document.getElementById('val-valve').innerText = (valvePos * 100).toFixed(0) + "%";  
-});
-
-// Auger state
-const augerListener = new ROSLIB.Topic({
-    ros : ros,
-    name: '/auger_velocity_controller/commands',
-    messageType: 'std_msgs/Float64MultiArray'
-});
-
-augerListener.subscribe((message) => {
-    let augerSpeed = message.data[0];
-
-    document.getElementById('val-auger').innerText = augerSpeed.toFixed(0) + " rad/s";  
-});
-
-// Water Tank Level
-const tankListener = new ROSLIB.Topic({
-    ros : ros,
-    name: '/water_tank_level',
-    messageType: 'std_msgs/Float64'
-});
-
-tankListener.subscribe((message) => {
-    // Formatting to 0 decimals so it reads smoothly like "98%"
-    document.getElementById('val-water').innerText = message.data.toFixed(0) + " %";  
-});
-
-// Water Tank Level
-const fuelListener = new ROSLIB.Topic({
-    ros : ros,
-    name: '/fuel_tank_level',
-    messageType: 'std_msgs/Float64'
-});
-
-fuelListener.subscribe((message) => {
-    // Formatting to 0 decimals so it reads smoothly like "98%"
-    document.getElementById('val-fuel').innerText = message.data.toFixed(0) + " %";  
 });
 
 const coverageListener = new ROSLIB.Topic({
@@ -632,174 +1103,258 @@ const coverageListener = new ROSLIB.Topic({
 });
 
 coverageListener.subscribe((message) => {
-    // message.data is a float like 45.1234
-    document.getElementById('val-coverage').innerText = message.data.toFixed(1) + " %";
+    const pct = Math.max(0, Math.min(100, message.data));
+    const txt = `${pct.toFixed(1)} %`;
+    const mainEl = document.getElementById('val-coverage');
+    const rinkEl = document.getElementById('rink-coverage-val');
+    const rinkBar = document.getElementById('rink-coverage-bar');
+    if (mainEl) mainEl.innerText = txt;
+    if (rinkEl) rinkEl.innerText = txt;
+    if (rinkBar) rinkBar.style.width = `${pct.toFixed(1)}%`;
 });
 
- // ==========================================
-// DIAGNOSTICS & ALARMS LISTENER
+// ==========================================
+// CONDITIONER, VALVE, AUGER, TANKS
+// ==========================================
+const conditionerListener = new ROSLIB.Topic({
+    ros: ros,
+    name: '/conditioner_controller/controller_state',
+    messageType: 'control_msgs/JointTrajectoryControllerState'
+});
+
+conditionerListener.subscribe((message) => {
+    heartbeats.cond = Date.now();
+    const condPos = message.feedback && message.feedback.positions ? message.feedback.positions[0] : 0.0;
+    const stateText = condPos > 0.12 ? 'Alhaalla' : 'Ylhäällä';
+    const el = document.getElementById('val-cond');
+    if (el) el.innerText = stateText;
+});
+
+const valveListener = new ROSLIB.Topic({
+    ros: ros,
+    name: '/water_valve_controller/commands',
+    messageType: 'std_msgs/Float64MultiArray'
+});
+
+valveListener.subscribe((message) => {
+    const valvePos = message.data[0] || 0;
+    const el = document.getElementById('val-valve');
+    if (el) el.innerText = `${(valvePos * 100).toFixed(0)} %`;
+});
+
+const augerListener = new ROSLIB.Topic({
+    ros: ros,
+    name: '/auger_velocity_controller/commands',
+    messageType: 'std_msgs/Float64MultiArray'
+});
+
+augerListener.subscribe((message) => {
+    const augerSpeed = message.data[0] || 0;
+    const el = document.getElementById('val-auger');
+    if (el) el.innerText = `${augerSpeed.toFixed(0)} rad/s`;
+});
+
+const tankListener = new ROSLIB.Topic({
+    ros: ros,
+    name: '/water_tank_level',
+    messageType: 'std_msgs/Float64'
+});
+
+tankListener.subscribe((message) => {
+    heartbeats.cond = Date.now();
+    const pct = message.data;
+    const el = document.getElementById('val-water');
+    if (el) el.innerText = `${pct.toFixed(0)} %`;
+    updateResourceBar('bar-water', 'bar-water-txt', pct, 50, 15);
+
+    if (pct <= 15) {
+        raiseStatefulAlarm('water_low', 'CRIT', `Vesisäiliö kriittisen alhainen (${pct.toFixed(0)} %)`, 'conditioner_manager');
+    } else if (pct <= 50) {
+        raiseStatefulAlarm('water_low', 'WARN', `Vesisäiliön taso alhainen (${pct.toFixed(0)} %)`, 'conditioner_manager');
+    } else {
+        clearStatefulAlarm('water_low');
+    }
+});
+
+const fuelListener = new ROSLIB.Topic({
+    ros: ros,
+    name: '/fuel_tank_level',
+    messageType: 'std_msgs/Float64'
+});
+
+fuelListener.subscribe((message) => {
+    const pct = message.data;
+    const el = document.getElementById('val-fuel');
+    if (el) el.innerText = `${pct.toFixed(0)} %`;
+    updateResourceBar('bar-fuel', 'bar-fuel-txt', pct, 25, 15);
+
+    if (pct <= 15) {
+        raiseStatefulAlarm('fuel_low', 'CRIT', `Polttoaine vähissä (${pct.toFixed(0)} %) — tankkaa ajoneuvo`, 'conditioner_manager');
+    } else {
+        clearStatefulAlarm('fuel_low');
+    }
+});
+
+// ==========================================
+// FILTERED DIAGNOSTICS & ROSOUT LISTENERS
 // ==========================================
 const diagnosticListener = new ROSLIB.Topic({
-    ros : ros,
-    name : '/diagnostics',
-    messageType : 'diagnostic_msgs/DiagnosticArray' // Standard ROS diagnostic type
+    ros: ros,
+    name: '/diagnostics',
+    messageType: 'diagnostic_msgs/DiagnosticArray'
 });
 
 diagnosticListener.subscribe((message) => {
-    // Loop through every status reported in the array
     message.status.forEach((status) => {
-        
-        // Diagnostic Levels: 0=OK, 1=WARN, 2=ERROR, 3=STALE
-        // We only care if something is wrong (Level > 0)
-        if (status.level > 0) {
-            
-            // if (status.message.includes("High execution jitter") || 
-            //     status.message.includes("No events recorded")) {
-            //     return; // Skips the rest of the loop for this specific message
-            // }
-            // Anti-Spam Filter: Diagnostics publish constantly. 
-            // We only want to push to the UI if it's a NEW alarm, 
-            // or we will crash the browser with thousands of list items.
-            if (alarmQueue.length === 0 || alarmQueue[0].desc !== status.message) {
-                
-                // Call your existing function!
-                // status.message = The error text (e.g., "Goal Rejected")
-                // status.name = The node reporting it (e.g., "bt_navigator")
-                triggerAlarm(status.message, status.name);
-            }
+        if (status.level <= 0) return;
+        const msg = status.message || '';
+        // Filter out noisy EKF startup / sim-clock jitter messages
+        if (msg.includes('No events recorded') || msg.includes('High execution jitter')) {
+            return;
         }
+        const sev = status.level >= 2 ? 'CRIT' : 'WARN';
+        addTransientAlarm(sev, msg, status.name || 'diagnostics');
     });
 });
 
-// ==========================================
-// SYSTEM LOGS LISTENER (/rosout)
-// ==========================================
 const rosoutListener = new ROSLIB.Topic({
-    ros : ros,
-    name : '/rosout',
-    messageType : 'rcl_interfaces/Log' 
+    ros: ros,
+    name: '/rosout',
+    messageType: 'rcl_interfaces/Log'
 });
 
 const systemList = document.getElementById('system-list');
+const CONSOLE_NODES = ['Zamboni_AI', 'conditioner_manager', 'obstacle_detection', 'vision_node'];
+const ALARM_LOG_NODES = [
+    'Zamboni_AI', 'conditioner_manager', 'obstacle_detection',
+    'vision_node', 'planner_server', 'controller_server', 'bt_navigator'
+];
 
 rosoutListener.subscribe((message) => {
-    // message.level dictates severity: 
-    // 10 = DEBUG, 20 = INFO, 30 = WARN, 40 = ERROR, 50 = FATAL
-    
-    // 1. Filter out annoying DEBUG spam from background nodes
-    if (message.level < 20) return; 
+    if (message.level < 20) return;
 
-    // 2. Determine Color and Label
+    // Route WARN/ERROR from key autonomy/Nav2 nodes to the Alarms table
+    if (message.level >= 30 && ALARM_LOG_NODES.includes(message.name)) {
+        const msg = message.msg || '';
+        if (!msg.includes('missed its desired rate')) {
+            const sev = message.level >= 40 ? 'CRIT' : 'WARN';
+            addTransientAlarm(sev, msg, message.name);
+        }
+    }
+
+    if (!CONSOLE_NODES.includes(message.name)) return;
+
     let colorClass = 'log-info';
-    let levelText = 'INFO';
+    if (message.level === 30) colorClass = 'log-warn';
+    else if (message.level >= 40) colorClass = 'log-error';
 
-    if (message.level === 30) {
-        colorClass = 'log-warn';
-        levelText = 'WARN';
-    } else if (message.level >= 40) {
-        colorClass = 'log-error';
-        levelText = 'ERROR';
-    }
-
-    const allowedNodes = ['Zamboni_AI', 'conditioner_manager'];
-
-    if (!allowedNodes.includes(message.name)) {
-        return;
-    }
-
-    // 3. Create a clean timestamp
-    const now = new Date();
-    const timeStr = now.toLocaleTimeString('en-GB', { hour12: false });
-
-    // 4. Create the new HTML list item
+    const timeStr = new Date().toLocaleTimeString('en-GB', { hour12: false });
     const logItem = document.createElement('li');
     logItem.className = colorClass;
-    
-    // Format: [14:05:22] [conditioner_manager] [INFO]: Conditioner engaged...
-    logItem.innerHTML = `
-        <span style="color: #555;">${timeStr}</span> 
-        <span style="color: #888;">${message.name}</span> ${message.msg}
-    `;
+    logItem.innerHTML = `<span class="log-time">${timeStr}</span><span class="log-node">[${escapeHtml(message.name)}]</span>${escapeHtml(message.msg)}`;
 
-    // 5. Append to the console
     systemList.prepend(logItem);
-
-    // 6. Memory Management: Prevent the browser from crashing by keeping only the last 100 logs
-    if (systemList.childNodes.length > 100) {
-        systemList.removeChild(systemList.firstChild);
+    // Fix: remove OLDEST entry (lastChild), not newest (firstChild)
+    while (systemList.children.length > 100) {
+        systemList.removeChild(systemList.lastChild);
     }
-
-    // 7. Auto-scroll to the top so the newest log is always perfectly visible
-    systemList.scrollTop = 0;
 });
 
 // ==========================================
-// LOOP 2: LOW-FREQUENCY (1Hz / 1000ms)
-// For real-time clocks and elapsed timers
+// PERIODIC LOOPS (4 Hz VELOCITY TREND + 1 Hz CLOCK & WATCHDOGS)
 // ==========================================
 setInterval(() => {
-    
-    // 1. Update the System Clock (This always runs, even if stopped)
-    const now = new Date();
-    const dateStr = now.toLocaleDateString('en-GB'); // Format: DD/MM/YYYY
-    const timeStr = now.toLocaleTimeString('en-GB', { hour12: false }); // Format: HH:MM:SS
-    document.getElementById('system-clock').innerText = `${dateStr} ${timeStr}`;
+    const actualArr = velocityChart.data.datasets[0].data;
+    const cmdArr = velocityChart.data.datasets[1].data;
 
-    // 2. Update the Elapsed Mission Time (Only runs when Started)
-    if (isRunning) {
+    actualArr.push(Number(latestOdomVelKmh.toFixed(2)));
+    cmdArr.push(Number(latestCmdVelKmh.toFixed(2)));
+
+    if (actualArr.length > VEL_HISTORY_LEN) actualArr.shift();
+    if (cmdArr.length > VEL_HISTORY_LEN) cmdArr.shift();
+
+    velocityChart.update('none');
+}, 250);
+
+setInterval(() => {
+    // 1. System clock
+    const now = new Date();
+    const dateStr = now.toLocaleDateString('en-GB');
+    const timeStr = now.toLocaleTimeString('en-GB', { hour12: false });
+    const clockEl = document.getElementById('system-clock');
+    if (clockEl) clockEl.innerText = `${dateStr} ${timeStr}`;
+
+    // 2. Mission elapsed timer
+    if (isMissionActive) {
         secondsElapsed++;
-        const mins = String(Math.floor(secondsElapsed / 60)).padStart(2, '0');
-        const secs = String(secondsElapsed % 60).padStart(2, '0');
-        
-        // Uncomment this line if you add an element with id="val-time" to your HTML table!
-        // document.getElementById('val-time').innerText = `${mins}:${secs}`;
+    }
+    const durStr = formatDuration(secondsElapsed);
+    const tMain = document.getElementById('val-time');
+    const tOver = document.getElementById('overview-timer');
+    const tRink = document.getElementById('rink-timer-val');
+    if (tMain) tMain.innerText = durStr;
+    if (tOver) tOver.innerText = durStr;
+    if (tRink) tRink.innerText = durStr;
+
+    // 3. Subsystem watchdog diagnostics
+    const nowMs = Date.now();
+    const evalHeartbeat = (hbMs, cardId, valId, timeoutMs, okText = 'OK') => {
+        if (!rosConnected) {
+            setDiagCard(cardId, valId, 'idle', 'Ei yhteyttä');
+            return false;
+        }
+        if (hbMs === 0) {
+            setDiagCard(cardId, valId, 'idle', 'Odottaa');
+            return false;
+        }
+        const age = nowMs - hbMs;
+        if (age > timeoutMs) {
+            setDiagCard(cardId, valId, 'err', `Aikakatkaisu (${Math.floor(age / 1000)}s)`);
+            return false;
+        }
+        setDiagCard(cardId, valId, 'ok', okText);
+        return true;
+    };
+
+    const ekfOk = evalHeartbeat(heartbeats.ekf, 'diag-ekf', 'diag-ekf-val', 3000, 'OK');
+    if (rosConnected && heartbeats.ekf > 0 && !ekfOk) {
+        raiseStatefulAlarm('ekf_timeout', 'CRIT', 'EKF-odometria aikakatkaistu (> 3 s)', 'ekf_filter_node');
     }
 
+    // AMCL publishes mainly on motion, so allow a longer idle window
+    if (!rosConnected) {
+        setDiagCard('diag-amcl', 'diag-amcl-val', 'idle', 'Ei yhteyttä');
+    } else if (heartbeats.amcl === 0) {
+        setDiagCard('diag-amcl', 'diag-amcl-val', 'idle', 'Odottaa');
+    } else {
+        setDiagCard('diag-amcl', 'diag-amcl-val', 'ok', 'Lukittu');
+    }
+
+    // LiDAR & YOLO publish on state changes, so show live status once connected
+    if (!rosConnected) {
+        setDiagCard('diag-lidar', 'diag-lidar-val', 'idle', 'Ei yhteyttä');
+        setDiagCard('diag-yolo', 'diag-yolo-val', 'idle', 'Ei yhteyttä');
+    } else {
+        const lidarLvl = lidarSafetyStatus === 'STOP' ? 'err' : (lidarSafetyStatus === 'CAUTION' ? 'warn' : 'ok');
+        const lidarTxt = lidarSafetyStatus === 'STOP' ? 'SEIS' : (lidarSafetyStatus === 'CAUTION' ? 'VAROITUS' : 'VAPAA');
+        setDiagCard('diag-lidar', 'diag-lidar-val', lidarLvl, lidarTxt);
+
+        const yoloLvl = visionSafetyStatus === 'STOP' ? 'err' : (visionSafetyStatus === 'CAUTION' ? 'warn' : 'ok');
+        const yoloTxt = visionSafetyStatus === 'STOP' ? 'SEIS' : (visionSafetyStatus === 'CAUTION' ? 'VAROITUS' : 'VAPAA');
+        setDiagCard('diag-yolo', 'diag-yolo-val', yoloLvl, yoloTxt);
+    }
+
+    evalHeartbeat(heartbeats.cond, 'diag-cond', 'diag-cond-val', 4000, 'OK');
 }, 1000);
 
-// Array to hold our active alarms
-let alarmQueue = [];
-
-// Function to trigger a new alarm (Your ROS 2 diagnostic callback will eventually call this)
-function triggerAlarm(description, source) {
-    const timestamp = new Date().toLocaleTimeString('en-US', { hour12: false });
-    
-    // Create the alarm object
-    const newAlarm = { time: timestamp, desc: description, src: source };
-    
-    // Push to the front of the array
-    alarmQueue.unshift(newAlarm);
-    
-    // Keep the list from getting infinitely long (e.g., max 50 alarms)
-    if (alarmQueue.length > 50) alarmQueue.pop();
-    
+// ==========================================
+// BOOT INITIALIZATION
+// ==========================================
+window.onload = () => {
+    setControlMode('MANUAL');
+    initBlankRinkCoverage();
+    drawRinkOverlay();
+    drawRobotOnRink();
+    updateSafetyPills();
     updateAlarmUI();
-}
-
-// Function to visually update the HTML list
-function updateAlarmUI() {
-    const alarmListHTML = document.getElementById('alarm-list');
-    alarmListHTML.innerHTML = ""; // Clear current list
-    
-    if (alarmQueue.length === 0) {
-        alarmListHTML.innerHTML = `<li style="color: #888;">No active alarms</li>`;
-        return;
-    }
-
-    // Rebuild the list from the array
-    alarmQueue.forEach(alarm => {
-        alarmListHTML.innerHTML += `
-            <li>
-                <span style="color: #888; font-size: 0.9em; margin-right: 10px;">[${alarm.time}]</span>
-                <span style="flex-grow: 1;">${alarm.desc}</span>
-                <span style="font-weight: bold;">${alarm.src}</span>
-            </li>
-        `;
-    });
-}
-
-// Function for the operator to clear the board
-function acknowledgeAlarms() {
-    alarmQueue = [];
-    updateAlarmUI();
-}
+};

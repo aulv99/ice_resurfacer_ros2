@@ -6,7 +6,7 @@ from rclpy.node import Node
 from rclpy.action import ActionClient
 from geometry_msgs.msg import PoseStamped, Quaternion, Twist
 from nav_msgs.msg import Path, Odometry, OccupancyGrid
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import JointState, LaserScan
 from visualization_msgs.msg import Marker
 from nav2_msgs.action import FollowPath, NavigateToPose
 from nav2_msgs.msg import SpeedLimit
@@ -26,6 +26,9 @@ RINK_LENGTH = 59.99
 RINK_WIDTH = 29.99
 CORNER_RADIUS = 8.5
 CONDITIONER_WIDTH = 2.13
+CONDITIONER_LENGTH = 0.75
+CONDITIONER_OFFSET_X = -1.09  # Rear of base_link (matches URDF conditioner_joint origin)
+CONDITIONER_DOWN_THRESHOLD = 0.15  # Joint position (0.0=up, 0.2=down) to gate coverage painting
 LANE_SPACING = 1.9          
 SAFETY_MARGIN = 0.10
 POINT_SPACING = 0.10
@@ -426,6 +429,11 @@ class ZamboniMasterNode(Node):
         self.state_pub = self.create_publisher(String, '/mission_state', 10)
         self.rviz_path_pub = self.create_publisher(Path, '/zamboni_static_path', 10) # Publisher for static trajectory
         self.pile_marker_pub = self.create_publisher(Marker, '/detected_pile_marker', 10)
+        self.speed_limit_pub = self.create_publisher(SpeedLimit, '/speed_limit', 10)
+
+        # --- Safety Auto-Resume Parameter ---
+        self.declare_parameter('safety_auto_resume_sec', 3.0)
+        self.safety_auto_resume_sec = float(self.get_parameter('safety_auto_resume_sec').value)
 
         # --- Phase 1 Tunable Parameters (Direct Forward-Only Garage-to-Wall Alignment) ---
         self.declare_parameter('phase1_wall_x', -10.0)
@@ -587,8 +595,12 @@ class ZamboniMasterNode(Node):
         # --- State Tracking ---
         self.mission_state = 'IDLE'
         self.previous_mission_state = None
+        self.paused_by_safety = False
+        self.auto_resume_timer = None
         self.nav_goal_handle = None
         self.delay_timer = None
+        self.current_nav2_speed_limit = 0.0
+        self.conditioner_joint_pos = None
         self.current_path_index = 0
         self.current_cmd_v = 0.0
         self.last_odom_vx = 0.0
@@ -619,6 +631,9 @@ class ZamboniMasterNode(Node):
         )
         self.map_sub = self.create_subscription(OccupancyGrid, '/map', self.map_callback, map_qos)
         self.scan_sub = self.create_subscription(LaserScan, '/scan', self.scan_callback, 10)
+        self.joint_state_sub = self.create_subscription(
+            JointState, '/joint_states', self.joint_state_callback, qos_profile_sensor_data
+        )
 
         self.safety_sub = self.create_subscription(
             String,
@@ -648,8 +663,16 @@ class ZamboniMasterNode(Node):
             response.success = False
             response.message = "Jäänajo on jo käynnissä"
             return response
+
+        if self._get_effective_safety_status('PHASE_1A') == 'STOP':
+            self.get_logger().warn("Aloitus estetty: Este havaittu edessä!")
+            response.success = False
+            response.message = "Este edessä. Poista este ennen aloitusta."
+            return response
         
         self.is_running = True
+        self.paused_by_safety = False
+        self._cancel_auto_resume_timer()
         self.get_logger().info("Jäänajo aloitettu ohjauspaneelista")
         
         # Triggering the first phase of sequence
@@ -667,6 +690,9 @@ class ZamboniMasterNode(Node):
             return response
 
         self.is_running = False
+        self.paused_by_safety = False
+        self._cancel_auto_resume_timer()
+        self._set_nav2_speed_limit(0.0)
         self.get_logger().warn("Jäänajo keskeytetty")
         self.set_and_publish_state('HALTED')
 
@@ -739,6 +765,9 @@ class ZamboniMasterNode(Node):
             return response
 
         self.previous_mission_state = self.mission_state
+        self.paused_by_safety = False
+        self._cancel_auto_resume_timer()
+        self._set_nav2_speed_limit(0.0)
         self.set_and_publish_state('PAUSED')
 
         # Cancel snow dump wait timer if paused during Phase 3B unload
@@ -765,13 +794,23 @@ class ZamboniMasterNode(Node):
             response.message = "Ei voida jatkaa. Sekvenssi ei ole PAUSED-tilassa"
             return response
 
-        # Safety interlock: block resume if an obstacle is still in the STOP zone
-        if self.current_safety_status == 'STOP':
+        # Safety interlock: block resume if an obstacle is still in the STOP zone for the target phase
+        if self._get_effective_safety_status(self.previous_mission_state) == 'STOP':
             self.get_logger().warn("Jatkaminen estetty: Este on edelleen edessä!")
             response.success = False
             response.message = "Este edelleen edessä. Poista este ennen jatkamista."
             return response
 
+        self.paused_by_safety = False
+        self._cancel_auto_resume_timer()
+        restored_state = self._resume_mission()
+
+        self.get_logger().info(f"Sekvenssi palautettu ({restored_state}). Jatketaan jäänajoa.")
+        response.success = True
+        response.message = "Sekvenssiä jatkettu"
+        return response
+
+    def _resume_mission(self):
         restored_state = self.previous_mission_state
         self.previous_mission_state = None
 
@@ -794,14 +833,11 @@ class ZamboniMasterNode(Node):
                 self.start_exit_maneuver_3d()
             else:
                 self.start_exit_maneuver_3c()
-        else:
+        elif restored_state is not None:
             # PHASE_2 resumes automatically via odom_callback
             self.set_and_publish_state(restored_state)
 
-        self.get_logger().info(f"Sekvenssi palautettu ({restored_state}). Jatketaan jäänajoa.")
-        response.success = True
-        response.message = "Sekvenssiä jatkettu"
-        return response
+        return restored_state
 
     def publish_zero_velocity(self):
         self.current_cmd_v = 0.0
@@ -816,6 +852,88 @@ class ZamboniMasterNode(Node):
         self.cmd_vel_pub.publish(stop_msg)
         self.get_logger().info("Jääkone pysäytetty")
 
+    def joint_state_callback(self, msg):
+        try:
+            idx = msg.name.index('conditioner_joint')
+            if idx < len(msg.position):
+                self.conditioner_joint_pos = float(msg.position[idx])
+        except ValueError:
+            pass
+
+    def _set_nav2_speed_limit(self, limit_mps):
+        limit_mps = float(limit_mps)
+        if abs(limit_mps - self.current_nav2_speed_limit) < 1e-4:
+            return
+        msg = SpeedLimit()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.percentage = False
+        msg.speed_limit = limit_mps  # 0.0 restores nominal Nav2 speed limit
+        self.speed_limit_pub.publish(msg)
+        self.current_nav2_speed_limit = limit_mps
+
+    def _cancel_auto_resume_timer(self):
+        if self.auto_resume_timer is not None:
+            self.auto_resume_timer.cancel()
+            self.auto_resume_timer = None
+
+    def _get_effective_safety_status(self, state=None):
+        """Return effective safety level for the given mission state.
+
+        During PHASE_3B (slow snowpile docking), only YOLO person detection is enforced
+        so the snowpile ahead of the bumper never blocks docking. All other phases
+        (including PHASE_3C reversing, where obstacle_detection flips rearward) enforce
+        both LiDAR and YOLO.
+        """
+        if state is None:
+            state = self.mission_state
+        if state == 'PHASE_3B':
+            return self.vision_safety_status
+
+        severity = {'CLEAR': 0, 'CAUTION': 1, 'STOP': 2}
+        if severity.get(self.vision_safety_status, 0) > severity.get(self.lidar_safety_status, 0):
+            return self.vision_safety_status
+        return self.lidar_safety_status
+
+    def _trigger_safety_pause(self, reason_prefix="Este havaittu"):
+        if self.mission_state in ['IDLE', 'HALTED', 'PAUSED']:
+            return
+
+        paused_from = self.mission_state
+        self.get_logger().error(
+            f"{reason_prefix} tilassa {paused_from} "
+            f"(LiDAR: {self.lidar_safety_status}, YOLO: {self.vision_safety_status}). Automaattinen pysäytys."
+        )
+        self.previous_mission_state = paused_from
+        self.paused_by_safety = True
+        self._cancel_auto_resume_timer()
+        self._set_nav2_speed_limit(0.0)
+        self.set_and_publish_state('PAUSED')
+
+        if self.delay_timer is not None:
+            self.delay_timer.cancel()
+            self.delay_timer = None
+
+        if self.nav_goal_handle is not None:
+            self.get_logger().info("Perutaan aktiivinen Nav2-tavoite turvapysäytyksen ajaksi...")
+            self.nav_goal_handle.cancel_goal_async()
+            self.nav_goal_handle = None
+
+        self.publish_zero_velocity()
+
+    def _auto_resume_after_clear(self):
+        self._cancel_auto_resume_timer()
+        if self.mission_state != 'PAUSED' or not self.paused_by_safety:
+            return
+        if self._get_effective_safety_status(self.previous_mission_state) != 'CLEAR':
+            return
+
+        self.paused_by_safety = False
+        restored_state = self._resume_mission()
+        self.get_logger().info(
+            f"Este poistunut ({self.safety_auto_resume_sec:.1f} s vapaa). "
+            f"Jatketaan automaattisesti tilasta {restored_state}."
+        )
+
     def safety_status_callback(self, msg):
         self.lidar_safety_status = msg.data
         self._update_combined_safety_status()
@@ -827,28 +945,51 @@ class ZamboniMasterNode(Node):
     def _update_combined_safety_status(self):
         severity = {'CLEAR': 0, 'CAUTION': 1, 'STOP': 2}
         prev_status = self.current_safety_status
-
         if severity.get(self.vision_safety_status, 0) > severity.get(self.lidar_safety_status, 0):
-            new_status = self.vision_safety_status
+            combined = self.vision_safety_status
         else:
-            new_status = self.lidar_safety_status
+            combined = self.lidar_safety_status
+        self.current_safety_status = combined
 
-        self.current_safety_status = new_status
-
-        if new_status == prev_status:
+        # Handle auto-resume when paused specifically due to a safety STOP
+        if self.mission_state == 'PAUSED' and self.paused_by_safety:
+            eff_resume = self._get_effective_safety_status(self.previous_mission_state)
+            if eff_resume == 'CLEAR' and self.safety_auto_resume_sec > 0.0:
+                if self.auto_resume_timer is None:
+                    self.get_logger().info(
+                        f"Reitti vapaa. Jatketaan automaattisesti {self.safety_auto_resume_sec:.1f} s kuluttua..."
+                    )
+                    self.auto_resume_timer = self.create_timer(
+                        self.safety_auto_resume_sec, self._auto_resume_after_clear
+                    )
+            else:
+                self._cancel_auto_resume_timer()
             return
 
-        if new_status == 'STOP' and self.mission_state == 'PHASE_2':
-            self.get_logger().error(
-                f"Este havaittu (LiDAR: {self.lidar_safety_status}, YOLO: {self.vision_safety_status}). Automaattinen pysäytys"
-            )
-            self.previous_mission_state = self.mission_state
-            self.set_and_publish_state('PAUSED')
-            self.publish_zero_velocity()
-        elif new_status == 'CAUTION' and self.mission_state == 'PHASE_2':
-            self.get_logger().warn(
-                f"Este varoitusalueella (LiDAR: {self.lidar_safety_status}, YOLO: {self.vision_safety_status}). Hidastetaan."
-            )
+        if self.mission_state in ['IDLE', 'HALTED', 'PAUSED']:
+            return
+
+        eff_status = self._get_effective_safety_status(self.mission_state)
+
+        if eff_status == 'STOP':
+            self._trigger_safety_pause("Este havaittu")
+        elif eff_status == 'CAUTION':
+            if self.mission_state in ['PHASE_1A', 'PHASE_3A', 'PHASE_3C', 'PHASE_3D']:
+                limit = 0.30 if self.mission_state == 'PHASE_3C' else CAUTION_SPEED
+                if self.current_nav2_speed_limit == 0.0:
+                    self.get_logger().warn(
+                        f"Este varoitusalueella tilassa {self.mission_state} "
+                        f"(LiDAR: {self.lidar_safety_status}, YOLO: {self.vision_safety_status}). "
+                        f"Rajoitetaan Nav2-nopeus {limit:.2f} m/s."
+                    )
+                self._set_nav2_speed_limit(limit)
+            elif self.mission_state == 'PHASE_2' and prev_status != 'CAUTION':
+                self.get_logger().warn(
+                    f"Este varoitusalueella (LiDAR: {self.lidar_safety_status}, YOLO: {self.vision_safety_status}). Hidastetaan."
+                )
+        else:
+            if self.mission_state in ['PHASE_1A', 'PHASE_3A', 'PHASE_3C', 'PHASE_3D']:
+                self._set_nav2_speed_limit(0.0)
 
     def coverage_reset(self):
         # Coverage tracker reset
@@ -896,7 +1037,15 @@ class ZamboniMasterNode(Node):
 
         state_description = state_dict.get(new_state, new_state)
 
-        self.get_logger().info(f"Nykyinen tila: {state_description} ")  
+        self.get_logger().info(f"Nykyinen tila: {state_description} ")
+
+        # Keep Nav2 speed limit synchronized when transitioning between phases
+        if new_state in ['PHASE_1A', 'PHASE_3A', 'PHASE_3C', 'PHASE_3D']:
+            eff = self._get_effective_safety_status(new_state)
+            limit = 0.30 if new_state == 'PHASE_3C' else CAUTION_SPEED
+            self._set_nav2_speed_limit(limit if eff == 'CAUTION' else 0.0)
+        else:
+            self._set_nav2_speed_limit(0.0)
 
     # ============================================================
     # SHARED ODOMETRY CALLBACK (Custom Driver) 
@@ -921,11 +1070,8 @@ class ZamboniMasterNode(Node):
             # Ask TF2 for the robot position in the MAP frame 
             # This is to ensure that the static plan will be w.r.t to the map frame
 
-            if self.current_safety_status == 'STOP':
-                self.get_logger().error("Turvalukko: Este edessä. Pysäytetään.")
-                self.previous_mission_state = self.mission_state
-                self.set_and_publish_state('PAUSED')
-                self.publish_zero_velocity()
+            if self._get_effective_safety_status('PHASE_2') == 'STOP':
+                self._trigger_safety_pause("Turvalukko")
                 return
 
             try: 
@@ -948,31 +1094,48 @@ class ZamboniMasterNode(Node):
             ryaw = math.atan2(siny_cosp, cosy_cosp)
 
             # ----------------
-            # Coverage tracker
+            # Coverage tracker (oriented rectangular conditioner footprint, gated on blade down)
             # ----------------
+            blade_down = (
+                self.conditioner_joint_pos is None
+                or self.conditioner_joint_pos >= CONDITIONER_DOWN_THRESHOLD
+            )
+            if blade_down:
+                cos_y = math.cos(ryaw)
+                sin_y = math.sin(ryaw)
 
-            # Conditioner is 1.09m behind the rear axle
-            cond_x = rx - 1.09 * math.cos(ryaw)
-            cond_y = ry - 1.09 * math.sin(ryaw)
+                # Conditioner center sits 1.09 m behind rear axle (URDF conditioner_joint origin)
+                cond_x = rx + CONDITIONER_OFFSET_X * cos_y
+                cond_y = ry + CONDITIONER_OFFSET_X * sin_y
 
-            # Convert world coordinates to array indices
-            cx = int((cond_x - self.grid_origin_x) / self.grid_res)
-            cy = int((cond_y - self.grid_origin_y) / self.grid_res)
+                half_l = CONDITIONER_LENGTH / 2.0
+                half_w = CONDITIONER_WIDTH / 2.0
+                bound_cells = int(math.ceil(math.hypot(half_l, half_w) / self.grid_res))
 
-            # Conditioner is 2.13m wide (Radius is ~1.065m)
-            radius_cells = int(1.065 / self.grid_res)
+                cx = int(round((cond_x - self.grid_origin_x) / self.grid_res))
+                cy = int(round((cond_y - self.grid_origin_y) / self.grid_res))
 
-            # Paint the cells within the conditioner's radius
-            y_min = max(0, cy - radius_cells)
-            y_max = min(self.grid_h, cy + radius_cells + 1)
-            x_min = max(0, cx - radius_cells)
-            x_max = min(self.grid_w, cx + radius_cells + 1)
-            
-            for y in range(y_min, y_max):
-                for x in range(x_min, x_max):
-                    if (x - cx)**2 + (y - cy)**2 <= radius_cells**2:
-                        if self.rink_mask[y, x]:
-                            self.coverage_grid[y, x] = 100
+                y_min = max(0, cy - bound_cells)
+                y_max = min(self.grid_h, cy + bound_cells + 1)
+                x_min = max(0, cx - bound_cells)
+                x_max = min(self.grid_w, cx + bound_cells + 1)
+
+                if x_min < x_max and y_min < y_max:
+                    xs = self.grid_origin_x + np.arange(x_min, x_max, dtype=np.float64) * self.grid_res
+                    ys = self.grid_origin_y + np.arange(y_min, y_max, dtype=np.float64) * self.grid_res
+                    dx = xs[np.newaxis, :] - cond_x
+                    dy = ys[:, np.newaxis] - cond_y
+
+                    # Project subgrid offsets into conditioner local frame
+                    local_x = dx * cos_y + dy * sin_y
+                    local_y = -dx * sin_y + dy * cos_y
+
+                    rect_mask = (
+                        (np.abs(local_x) <= half_l)
+                        & (np.abs(local_y) <= half_w)
+                        & self.rink_mask[y_min:y_max, x_min:x_max]
+                    )
+                    self.coverage_grid[y_min:y_max, x_min:x_max][rect_mask] = 100
 
             # Throttle the publisher so we only send the map to RViz at ~5 Hz
             self.coverage_update_counter += 1

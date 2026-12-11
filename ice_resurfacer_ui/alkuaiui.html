@@ -1,12 +1,11 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fi">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>alkuAI UI</title>
+    <title>alkuAI Autopilot™</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet">
-    <!-- <span class="material-icons" style="color: #00e676; vertical-align: middle;">check_circle</span> -->
     <link rel="stylesheet" href="styles.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -15,93 +14,260 @@
     <script src="https://cdn.jsdelivr.net/npm/roslib@1/build/roslib.min.js"></script>
 </head>
 <body>
-    <img src="alkuAI black cropped.png" id="brand-logo" alt="Zamboni Logo">
+    <img src="alkuAI black cropped.png" id="brand-logo" alt="alkuAI Logo">
 
     <div id="system-clock">--/--/---- --:--:--</div>
 
     <h1>alkuAI Autopilot™</h1>
 
     <div class="nav-bar">
-        <button class="nav-btn active" onclick="switchView('view-main')">Etusivu</button>
-        <button class="nav-btn" onclick="switchView('view-alarms')">Hälytykset</button>
-        <button class="nav-btn" onclick="switchView('view-charts')">Kaaviot</button>
-        <button class="nav-btn" onclick="switchView('view-sequence')">Sekvenssi</button>
+        <button class="nav-btn active" onclick="switchView('view-main', this)">Etusivu</button>
+        <button class="nav-btn" id="nav-btn-alarms" onclick="switchView('view-alarms', this)">
+            Hälytykset <span id="alarm-badge" class="nav-badge" style="display: none;">0</span>
+        </button>
+        <button class="nav-btn" onclick="switchView('view-charts', this)">Kaaviot</button>
+        <button class="nav-btn" onclick="switchView('view-sequence', this)">Sekvenssi</button>
     </div>
 
+    <!-- ========================================== -->
+    <!-- VIEW 1: ETUSIVU (MAIN DASHBOARD)           -->
+    <!-- ========================================== -->
     <div id="view-main" class="view-section">
         <div class="dashboard">
-        
-            <div class="panel">
-                <div class="chart-container">
-                    <canvas id="positionChart"></canvas>
+
+            <!-- Left Column: Live Safety/Mission Overview + Speed Trend -->
+            <div class="panel left-panel">
+                <div class="subcard safety-overview-card">
+                    <div class="subcard-header">
+                        <span>Turvallisuus ja vaihe</span>
+                        <span id="overview-timer" class="timer-pill">00:00</span>
+                    </div>
+
+                    <div class="safety-pills-row">
+                        <div class="safety-pill status-clear" id="pill-lidar">
+                            <span class="pill-dot"></span>
+                            <div class="pill-text">
+                                <span class="pill-label">LiDAR Turva</span>
+                                <span class="pill-val" id="pill-lidar-val">VAPAA (FWD)</span>
+                            </div>
+                        </div>
+                        <div class="safety-pill status-clear" id="pill-yolo">
+                            <span class="pill-dot"></span>
+                            <div class="pill-text">
+                                <span class="pill-label">YOLO Konenäkö</span>
+                                <span class="pill-val" id="pill-yolo-val">VAPAA</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="phase-stepper" id="phase-stepper">
+                        <div class="phase-step" data-phase="PHASE_1A" title="1A: Ajetaan jäälle">1A</div>
+                        <div class="phase-step" data-phase="PHASE_2" title="2: Jäänajo">2</div>
+                        <div class="phase-step" data-phase="PHASE_3A" title="3A: Lumikasalle">3A</div>
+                        <div class="phase-step" data-phase="PHASE_3B" title="3B: Tyhjennys">3B</div>
+                        <div class="phase-step" data-phase="PHASE_3C" title="3C: Peruutus">3C</div>
+                        <div class="phase-step" data-phase="PHASE_3D" title="3D: Talliin">3D</div>
+                    </div>
+
+                    <div class="resource-bars">
+                        <div class="resource-item">
+                            <div class="resource-label">
+                                <span>Vesisäiliö</span>
+                                <span id="bar-water-txt">100 %</span>
+                            </div>
+                            <div class="progress-track">
+                                <div class="progress-fill water-fill" id="bar-water" style="width: 100%;"></div>
+                            </div>
+                        </div>
+                        <div class="resource-item">
+                            <div class="resource-label">
+                                <span>Polttoaine</span>
+                                <span id="bar-fuel-txt">100 %</span>
+                            </div>
+                            <div class="progress-track">
+                                <div class="progress-fill fuel-fill" id="bar-fuel" style="width: 100%;"></div>
+                            </div>
+                        </div>
+                    </div>
                 </div>
+
                 <div class="chart-container">
-                    <canvas id="velocityChart"></canvas>
+                    <div class="chart-title-bar">
+                        <span>Nopeustrendi (km/h)</span>
+                        <span class="chart-legend-inline">
+                            <span class="legend-swatch swatch-actual"></span>Todellinen
+                            <span class="legend-swatch swatch-cmd"></span>Ohjaus
+                        </span>
+                    </div>
+                    <div class="chart-canvas-wrap">
+                        <canvas id="velocityChart"></canvas>
+                    </div>
                 </div>
             </div>
 
+            <!-- Middle Column: Telemetry Measurements -->
             <div class="panel">
+                <div class="system-header">
+                    <span>Mittaukset ja tila</span>
+                </div>
                 <table class="measurement-table">
-                    <tr><td>Jäänajon status</td><td id="val-coverage">0.0%</td></tr>
-                    <tr><td>Aktiivinen nopeusohjaus</td><td id="val-lin-vel">0.0 m/s</td></tr>
-                    <tr><td>Jääkoneen nopeus</td><td id="val-fb-vel">0.0 rad/s</td></tr>
-                    <tr><td>Vesiventtiiliin asento</td><td id="val-valve">0%</td></tr>
-                    <tr><td>Lumikairan pyörintä</td><td id="val-auger">0.0 rad/s</td></tr>
-                    <tr><td>Vesisäiliö</td><td id="val-water">100%</td></tr>
-                    <tr><td>Polttoainesäiliö</td><td id="val-fuel">100%</td></tr>
-                    <tr><td>Jäädyttimen asento</td><td id="val-cond">Ylhällä</td></tr>
-                    <tr><td>Autopilotin tila</td><td id="val-nav">Ok</td></tr>
+                    <tr><td>Jäänajon peittoaste</td><td id="val-coverage">0.0 %</td></tr>
+                    <tr><td>Ajoaika</td><td id="val-time">00:00</td></tr>
+                    <tr><td>Ohjausnopeus</td><td id="val-lin-vel">0.00 m/s</td></tr>
+                    <tr><td>Todellinen nopeus</td><td id="val-fb-vel">0.0 km/h</td></tr>
+                    <tr><td>Vesiventtiilin asento</td><td id="val-valve">0 %</td></tr>
+                    <tr><td>Lumikairan pyörintä</td><td id="val-auger">0 rad/s</td></tr>
+                    <tr><td>Vesisäiliö</td><td id="val-water">100 %</td></tr>
+                    <tr><td>Polttoainesäiliö</td><td id="val-fuel">100 %</td></tr>
+                    <tr><td>Jäädyttimen asento</td><td id="val-cond">Ylhäällä</td></tr>
+                    <tr><td>Autopilotin yhteys</td><td id="val-nav">Yhdistetään...</td></tr>
                     <tr><td>Vaihe</td><td id="val-op">Valmiudessa</td></tr>
-                    <!-- <tr><td>Engine Temperature</td><td id="val-eng-temp">80 °C</td></tr>
-                    <tr><td>Ambient Temperature</td><td id="val-amb-temp">5 °C</td></tr>
-                    <tr><td>Oil Temperature</td><td id="val-oil-temp">60 °C</td></tr> -->
                 </table>
             </div>
 
+            <!-- Right Column: System Log Stream -->
             <div class="panel system-panel">
                 <div class="system-header">
                     <span>Järjestelmäviestit</span>
                 </div>
-            <ul class="system-list" id="system-list">
+                <ul class="system-list" id="system-list"></ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========================================== -->
+    <!-- VIEW 2: HÄLYTYKSET (INDUSTRIAL ALARM HMI)  -->
+    <!-- ========================================== -->
+    <div id="view-alarms" class="view-section" style="display: none;">
+        <div class="alarms-wrapper">
+            <!-- Subsystem Watchdog Health Strip -->
+            <div class="panel diag-panel">
+                <div class="system-header">
+                    <span>Alijärjestelmien diagnostiikka</span>
+                </div>
+                <div class="diag-grid" id="diag-grid">
+                    <div class="diag-card diag-warn" id="diag-ros">
+                        <span class="diag-dot"></span>
+                        <div class="diag-info">
+                            <span class="diag-name">ROS Bridge</span>
+                            <span class="diag-state" id="diag-ros-val">Yhdistetään</span>
+                        </div>
+                    </div>
+                    <div class="diag-card diag-idle" id="diag-ekf">
+                        <span class="diag-dot"></span>
+                        <div class="diag-info">
+                            <span class="diag-name">EKF Odometria</span>
+                            <span class="diag-state" id="diag-ekf-val">Odottaa</span>
+                        </div>
+                    </div>
+                    <div class="diag-card diag-idle" id="diag-amcl">
+                        <span class="diag-dot"></span>
+                        <div class="diag-info">
+                            <span class="diag-name">AMCL Paikannus</span>
+                            <span class="diag-state" id="diag-amcl-val">Odottaa</span>
+                        </div>
+                    </div>
+                    <div class="diag-card diag-idle" id="diag-lidar">
+                        <span class="diag-dot"></span>
+                        <div class="diag-info">
+                            <span class="diag-name">LiDAR Turva</span>
+                            <span class="diag-state" id="diag-lidar-val">Odottaa</span>
+                        </div>
+                    </div>
+                    <div class="diag-card diag-idle" id="diag-yolo">
+                        <span class="diag-dot"></span>
+                        <div class="diag-info">
+                            <span class="diag-name">YOLO Konenäkö</span>
+                            <span class="diag-state" id="diag-yolo-val">Odottaa</span>
+                        </div>
+                    </div>
+                    <div class="diag-card diag-idle" id="diag-cond">
+                        <span class="diag-dot"></span>
+                        <div class="diag-info">
+                            <span class="diag-name">Jäänhoitolaite</span>
+                            <span class="diag-state" id="diag-cond-val">Odottaa</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Industrial SCADA Alarm Table -->
+            <div class="panel alarm-table-panel">
+                <div class="alarm-toolbar">
+                    <div class="alarm-filters">
+                        <button class="filter-chip active" data-filter="ALL" onclick="setAlarmFilter('ALL', this)">Kaikki</button>
+                        <button class="filter-chip" data-filter="ACTIVE" onclick="setAlarmFilter('ACTIVE', this)">Aktiiviset</button>
+                        <button class="filter-chip" data-filter="UNACK" onclick="setAlarmFilter('UNACK', this)">Kuittaamattomat</button>
+                    </div>
+                    <div class="alarm-actions">
+                        <button class="action-btn-sm" onclick="acknowledgeAllAlarms()">Kuittaa kaikki</button>
+                        <button class="action-btn-sm btn-muted" onclick="clearResolvedAlarms()">Tyhjennä kuittatut</button>
+                    </div>
+                </div>
+
+                <div class="alarm-grid-header">
+                    <span>Aika</span>
+                    <span>Tila</span>
+                    <span>Taso</span>
+                    <span>Hälytys</span>
+                    <span>Lähde</span>
+                    <span style="text-align: right;">Toiminto</span>
+                </div>
+                <ul class="alarm-list" id="alarm-list">
+                    <li class="alarm-empty">Ei aktiivisia hälytyksiä</li>
                 </ul>
             </div>
         </div>
     </div>
 
-    <div id="view-alarms" class="view-section" style="display: none;">
-        <!-- Move your big alarm panel here -->
-        <div class="panel" style="height: 500px;">
-            <div class="alarm-header">
-                <span>Aika              Hälytys</span>
-                <span>Lähde</span>
-            </div>
-            <ul class="alarm-list" id="alarm-list">
-                <li><span>Ei hälytyksiä</span><span> </span></li>
-            </ul>
-        </div>
-    </div>
-
+    <!-- ========================================== -->
+    <!-- VIEW 3: KAAVIOT (DIGITAL-TWIN RINK MAP)    -->
+    <!-- ========================================== -->
     <div id="view-charts" class="view-section" style="display: none;">
-        <div class="panel" style="height: 600px; display: flex; flex-direction: column; align-items: center; justify-content: center;">
-            <div class="system-header" style="width: 100%; text-align: center;">Jäänajon status</div>
-            
-            <!-- NEW CANVAS FOR OCCUPANCY GRID -->
-            <!-- The pixelated rendering ensures the grid stays sharp when scaled up -->
-            <div style="position: relative; width: 100%; height: 500px; display: flex; justify-content: center;">
-                
-                <!-- Bottom Layer: The Ice Coverage Map -->
-                <canvas id="coverageMapCanvas" style="position: absolute; max-height: 100%; object-fit: contain; image-rendering: pixelated; z-index: 1;"></canvas>
-                
-                <!-- Top Layer: The Zamboni Icon -->
-                <canvas id="robotCanvas" style="position: absolute; max-height: 100%; object-fit: contain; z-index: 2; pointer-events: none;"></canvas>
-            
-            </div>            
+        <div class="charts-wrapper">
+            <div class="panel rink-panel">
+                <div class="rink-kpi-bar">
+                    <div class="rink-kpi-block">
+                        <span class="kpi-label">Peittoaste</span>
+                        <div class="kpi-coverage-row">
+                            <span class="kpi-big-val" id="rink-coverage-val">0.0 %</span>
+                            <div class="progress-track rink-progress-track">
+                                <div class="progress-fill coverage-fill" id="rink-coverage-bar" style="width: 0%;"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="rink-kpi-block">
+                        <span class="kpi-label">Vaihe</span>
+                        <span class="kpi-med-val" id="rink-phase-val">Valmiudessa</span>
+                    </div>
+                    <div class="rink-kpi-block">
+                        <span class="kpi-label">Ajoaika</span>
+                        <span class="kpi-med-val" id="rink-timer-val">00:00</span>
+                    </div>
+                    <div class="rink-legend">
+                        <span class="legend-item"><span class="legend-box box-uncleaned"></span>Ajematon jää</span>
+                        <span class="legend-item"><span class="legend-box box-cleaned"></span>Ajettu jää</span>
+                        <span class="legend-item"><span class="legend-box box-zamboni"></span>Jääkone</span>
+                    </div>
+                </div>
+
+                <div class="rink-stage">
+                    <div class="rink-canvas-frame">
+                        <canvas id="coverageMapCanvas" width="600" height="300"></canvas>
+                        <canvas id="rinkOverlayCanvas" width="1200" height="600"></canvas>
+                        <canvas id="robotCanvas" width="1200" height="600"></canvas>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 
+    <!-- ========================================== -->
+    <!-- VIEW 4: SEKVENSSI (OPERATIONS & TELEOP)    -->
+    <!-- ========================================== -->
     <div id="view-sequence" class="view-section" style="display: none;">
         <div class="panel operations-panel" style="max-width: 600px; margin: 0 auto;">
-            
+
             <!-- MODE SELECTION -->
             <div style="text-align: center; font-size: 1.2rem; margin-bottom: 15px; color: #fff;">Ohjaustila</div>
             <div class="button-group" style="margin-top: 0;">
@@ -115,10 +281,8 @@
             <div style="text-align: center; font-size: 1.2rem; margin-bottom: 15px;">Automaattiajo</div>
             <div class="button-group" style="margin-top: 0;">
                 <button id="btn-start" onclick="callOperationService('START')">Aloita jäänajo</button>
-                <!-- NEW PAUSE AND RESUME BUTTONS -->
                 <button id="btn-pause" onclick="callOperationService('PAUSE')" disabled>Tauko</button>
                 <button id="btn-resume" onclick="callOperationService('RESUME')" style="display: none; background-color: #00E676; color: #111;">Jatka</button>
-                <!-- Stop button should always be red and always work as an E-STOP! -->
                 <button onclick="callOperationService('STOP')" style="background-color: #8d001c; color: #fff;">Pysäytä jäänajo</button>
                 <button id="btn-reset" onclick="callOperationService('RESET')" disabled>Nollaa tila</button>
             </div>
@@ -128,29 +292,28 @@
             <!-- TELEOP CONTROLS -->
             <div style="text-align: center; font-size: 1.2rem; margin-bottom: 15px;">Manuaaliajo</div>
             <div class="teleop-grid">
-                <!-- Top Row (Forward + Turns) -->
                 <button class="teleop-btn" onclick="publishTeleop(1.0, 1.0)">↖</button>
                 <button class="teleop-btn" onclick="publishTeleop(1.0, 0.0)">↑</button>
                 <button class="teleop-btn" onclick="publishTeleop(1.0, -1.0)">↗</button>
-                
-                <!-- Middle Row (Pivot & Stop) -->
+
                 <button class="teleop-btn" onclick="publishTeleop(0.0, 1.0)">←</button>
                 <button class="teleop-btn" onclick="publishTeleop(0.0, 0.0)" style="background-color: #8d001c; color: #fff;">■</button>
                 <button class="teleop-btn" onclick="publishTeleop(0.0, -1.0)">→</button>
-                
-                <!-- Bottom Row (Reverse + Turns) -->
+
                 <button class="teleop-btn" onclick="publishTeleop(-1.0, -1.0)">↙</button>
                 <button class="teleop-btn" onclick="publishTeleop(-1.0, 0.0)">↓</button>
                 <button class="teleop-btn" onclick="publishTeleop(-1.0, 1.0)">↘</button>
             </div>
         </div>
     </div>
-    
+
+    <!-- Non-blocking HMI Toast Notifications -->
+    <div id="toast-container" class="toast-container"></div>
+
     <footer>
         <p>© 2026 alkuAI</p>
     </footer>
     <script src="app.js"></script>
-    
-</body>
 
+</body>
 </html>
