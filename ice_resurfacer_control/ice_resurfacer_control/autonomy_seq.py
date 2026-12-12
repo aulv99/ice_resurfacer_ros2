@@ -213,26 +213,45 @@ def generate_full_wall_lap_bottom(
     corner_speed=OUTER_WALL_CORNER_SPEED,
     bl_corner_speed=None,
     entry_speed=None,
+    offset_bl_corner=None,
 ):
     if bl_corner_speed is None:
         bl_corner_speed = corner_speed
     if entry_speed is None:
         entry_speed = straight_speed
+    if offset_bl_corner is None:
+        offset_bl_corner = offset_corner
 
     x, y, v = [], [], []
     r = CORNER_RADIUS - offset_corner
+    r_bl = CORNER_RADIUS - offset_bl_corner
 
     cx_tl, cy_tl = -30 + CORNER_RADIUS, 15 - CORNER_RADIUS
     cx_tr, cy_tr = 30 - CORNER_RADIUS, 15 - CORNER_RADIUS
     cx_br, cy_br = 30 - CORNER_RADIUS, -15 + CORNER_RADIUS
     cx_bl, cy_bl = -30 + CORNER_RADIUS, -15 + CORNER_RADIUS
 
-    sx, sy = sample_dynamic_line_x_major(start_x, cx_bl, cx_br, cx_bl, -15.0, offset_straight, offset_corner, +1)
+    # Entry straight into BL garage corner holds offset_bl_corner so there is no lateral jump
+    sx, sy = sample_line((start_x, -15.0 + offset_bl_corner), (cx_bl, -15.0 + offset_bl_corner))
     append_segment(x, y, v, sx, sy, entry_speed)
-    sx, sy = sample_arc((cx_bl, cy_bl), r, -math.pi/2, -math.pi)
+    sx, sy = sample_arc((cx_bl, cy_bl), r_bl, -math.pi/2, -math.pi)
     append_segment(x, y, v, sx, sy, bl_corner_speed)
-    sx, sy = sample_dynamic_line_y_major(cy_bl, cy_tl, cy_bl, cy_tl, -30.0, offset_straight, offset_corner, +1)
-    append_segment(x, y, v, sx, sy, straight_speed)
+
+    # West straight: smoothly taper from offset_bl_corner (at cy_bl) back to offset_straight (at y=0),
+    # then follow the normal dynamic taper into the TL corner (at cy_tl).
+    if abs(offset_bl_corner - offset_corner) > 1e-4:
+        y_mid = (cy_bl + cy_tl) / 2.0
+        n_taper = max(10, int(round(abs(y_mid - cy_bl) / POINT_SPACING)) + 1)
+        ys_taper = np.linspace(cy_bl, y_mid, n_taper)
+        progress = np.linspace(0.0, math.pi, n_taper)
+        xs_taper = (-30.0 + offset_bl_corner) + (offset_straight - offset_bl_corner) * 0.5 * (1.0 - np.cos(progress))
+        append_segment(x, y, v, xs_taper.tolist(), ys_taper.tolist(), straight_speed)
+        sx, sy = sample_dynamic_line_y_major(y_mid, cy_tl, cy_bl, cy_tl, -30.0, offset_straight, offset_corner, +1)
+        append_segment(x, y, v, sx, sy, straight_speed)
+    else:
+        sx, sy = sample_dynamic_line_y_major(cy_bl, cy_tl, cy_bl, cy_tl, -30.0, offset_straight, offset_corner, +1)
+        append_segment(x, y, v, sx, sy, straight_speed)
+
     sx, sy = sample_arc((cx_tl, cy_tl), r, math.pi, math.pi/2)
     append_segment(x, y, v, sx, sy, corner_speed)
     sx, sy = sample_dynamic_line_x_major(cx_tl, cx_tr, cx_tl, cx_tr, 15.0, offset_straight, offset_corner, -1)
@@ -264,8 +283,10 @@ def generate_zamboni_path(start_pose_xy=None):
 
     margin_straight = 0.02  # 0.03
     margin_corner = 0.02  # 0.06
+    margin_garage_corner = 0.10  # Extra clearance past open garage doorway (keeps front-left bumper/roller inside boards)
     first_offset_straight = CONDITIONER_WIDTH/2 + margin_straight
     first_offset_corner = CONDITIONER_WIDTH/2 + margin_corner
+    first_offset_garage_corner = CONDITIONER_WIDTH/2 + margin_garage_corner
 
     cx_br = 30.0 - CORNER_RADIUS
     cx_bl = -30.0 + CORNER_RADIUS
@@ -274,7 +295,7 @@ def generate_zamboni_path(start_pose_xy=None):
 
     lap0_start_x = -15.0
     lap0_end_x = -15.0
-    lap0_start_y = -15.0 + first_offset_straight
+    lap0_start_y = -15.0 + first_offset_garage_corner
 
     if start_pose_xy is not None:
         staging_x, staging_y = float(start_pose_xy[0]), float(start_pose_xy[1])
@@ -290,7 +311,7 @@ def generate_zamboni_path(start_pose_xy=None):
     )
     px.extend(tx0); py.extend(ty0); pv.extend(tv0)
 
-    # Lap 0: Outer board-hugging lap (slower corners, extra-careful 0.50 m/s through garage corner)
+    # Lap 0: Outer board-hugging lap (extra margin & 0.50 m/s through open garage corner)
     lx0, ly0, lv0 = generate_full_wall_lap_bottom(
         offset_straight=first_offset_straight,
         offset_corner=first_offset_corner,
@@ -300,6 +321,7 @@ def generate_zamboni_path(start_pose_xy=None):
         corner_speed=OUTER_WALL_CORNER_SPEED,
         bl_corner_speed=GARAGE_CORNER_SPEED,
         entry_speed=GARAGE_CORNER_SPEED,
+        offset_bl_corner=first_offset_garage_corner,
     )
     if len(px) > 0 and len(lx0) > 0 and math.hypot(px[-1] - lx0[0], py[-1] - ly0[0]) < 1e-3:
         lx0 = lx0[1:]; ly0 = ly0[1:]; lv0 = lv0[1:]

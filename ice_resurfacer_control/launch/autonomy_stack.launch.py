@@ -1,13 +1,27 @@
 from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
+
 
 def generate_launch_description():
-    
+    use_sim_time = LaunchConfiguration('use_sim_time')
+
+    declare_use_sim_time = DeclareLaunchArgument(
+        'use_sim_time',
+        default_value='true',
+        description='Use Gazebo simulation clock (/clock) across all autonomy nodes'
+    )
+
+    sim_time_param = [{'use_sim_time': ParameterValue(use_sim_time, value_type=bool)}]
+
     # 1. The Bridge (Translates Twist to TwistStamped)
     bridge_node = Node(
         package='ice_resurfacer_control',
         executable='drive_bridge_node',
         name='drive_bridge',
+        parameters=sim_time_param,
         output='log' # Keeps the terminal clean, logs to a background file
     )
 
@@ -16,6 +30,7 @@ def generate_launch_description():
         package='ice_resurfacer_control',
         executable='conditioner_node',
         name='conditioner_manager',
+        parameters=sim_time_param,
         output='screen' # Prints INFO logs to the terminal
     )
 
@@ -24,6 +39,7 @@ def generate_launch_description():
         package='ice_resurfacer_control',
         executable='autonomy_node',
         name='Zamboni_AI',
+        parameters=sim_time_param,
         output='screen' # Prints your Phase tracking to the terminal
     )
 
@@ -31,6 +47,7 @@ def generate_launch_description():
         package='ice_resurfacer_control', 
         executable='obstacle_detection_node', 
         name='obstacle_detection',
+        parameters=sim_time_param,
         output='screen' 
     )
 
@@ -38,7 +55,7 @@ def generate_launch_description():
         package='ice_resurfacer_control',
         executable='scan_merger',
         name='scan_merger',
-        parameters=[{'use_sim_time': True}],
+        parameters=sim_time_param,
         output='screen'
     )
 
@@ -49,6 +66,7 @@ def generate_launch_description():
             '/camera/image_raw@sensor_msgs/msg/Image[gz.msgs.Image',
             '/camera/camera_info@sensor_msgs/msg/CameraInfo[gz.msgs.CameraInfo'
         ],
+        parameters=sim_time_param,
         output='screen'
     )
 
@@ -56,6 +74,7 @@ def generate_launch_description():
         package='ice_resurfacer_control',
         executable='vision_node',
         name='yolo_vision',
+        parameters=sim_time_param,
         output='screen'
     )
 
@@ -63,10 +82,12 @@ def generate_launch_description():
         package='ice_resurfacer_control',
         executable='position_error',
         name='position_error',
+        parameters=sim_time_param,
         output='screen'
     )
 
     return LaunchDescription([
+        declare_use_sim_time,
         bridge_node,
         conditioner_node,
         autonomy_node,

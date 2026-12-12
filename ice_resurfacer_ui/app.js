@@ -1224,10 +1224,10 @@ const rosoutListener = new ROSLIB.Topic({
 });
 
 const systemList = document.getElementById('system-list');
-const CONSOLE_NODES = ['Zamboni_AI', 'conditioner_manager', 'obstacle_detection', 'vision_node'];
+const CONSOLE_NODES = ['Zamboni_AI', 'conditioner_manager', 'obstacle_detection', 'vision_node', 'yolo_vision'];
 const ALARM_LOG_NODES = [
     'Zamboni_AI', 'conditioner_manager', 'obstacle_detection',
-    'vision_node', 'planner_server', 'controller_server', 'bt_navigator'
+    'vision_node', 'yolo_vision', 'planner_server', 'controller_server', 'bt_navigator'
 ];
 
 rosoutListener.subscribe((message) => {

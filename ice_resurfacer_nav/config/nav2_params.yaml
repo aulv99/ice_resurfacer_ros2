@@ -325,27 +325,37 @@ velocity_smoother:
 amcl:
   ros__parameters:
     use_sim_time: True
-    # odometry noise model
+    # odometry noise model (tightened since EKF fuses IMU vyaw)
     robot_model_type: "nav2_amcl::DifferentialMotionModel"
-    alpha1: 0.25 # Rotation from rotation
-    alpha2: 0.1 # Rotation from translation
-    alpha3: 0.15 # Translation from translation
-    alpha4: 0.4 # Translation from rotation
-    alpha5: 0.2 # Translation noise (Only omni-models)
+    alpha1: 0.10 # Rotation from rotation (was 0.25)
+    alpha2: 0.08 # Rotation from translation (was 0.10)
+    alpha3: 0.12 # Translation from translation (was 0.15)
+    alpha4: 0.15 # Translation from rotation (was 0.40)
+    alpha5: 0.10 # Translation noise (Only omni-models)
+
+    # frequent filter updates through corners (defaults were 0.2 rad = 11.5 deg / 0.25 m)
+    update_min_a: 0.04
+    update_min_d: 0.10
+    resample_interval: 1
 
     # frames
     base_frame_id: "base_link"
     global_frame_id: "map"
     odom_frame_id: "odom"
 
-    # laser settings
-    laser_likelihood_max_dist: 3.0 # 2.0
+    # laser settings (sharpened for 2 cm rink map)
+    laser_likelihood_max_dist: 2.0
     laser_max_range: 50.0 # 100.0
     laser_min_range: 0.4
     laser_model_type: "likelihood_field"
     max_beams: 180
+    sigma_hit: 0.08
+    z_hit: 0.85
+    z_short: 0.03
+    z_max: 0.02
+    z_rand: 0.10
 
-    max_particles: 2750 # Defalt 2000
+    max_particles: 2750 # Default 2000
     min_particles: 750 # Default 500
     pf_err: 0.05
     pf_z: 0.99
