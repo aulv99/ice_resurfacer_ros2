@@ -298,3 +298,16 @@ def test_mission_params_yaml_matches_all_node_declarations():
     o_p = cfg['obstacle_detection']['ros__parameters']
     for key in ('pit_x_min', 'pit_x_max', 'pit_y_min', 'pit_y_max'):
         assert z_p[key] == o_p[key], f'Snow-pit ROI mismatch on {key}: {z_p[key]} vs {o_p[key]}'
+
+
+def test_no_hardcoded_home_paths_in_configs():
+    repo_root = os.path.abspath(os.path.join(PKG_ROOT, '..'))
+    config_files = [
+        os.path.join(PKG_ROOT, 'config', 'mission_params.yaml'),
+        os.path.join(repo_root, 'ice_resurfacer_nav', 'config', 'nav2_params.yaml'),
+    ]
+    for path in config_files:
+        with open(path, 'r', encoding='utf-8') as f:
+            content = f.read()
+        assert '/home/' not in content, f'Hardcoded /home/ path found in {path}'
+

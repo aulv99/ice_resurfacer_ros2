@@ -322,33 +322,38 @@ function setDiagCard(cardId, valId, level, text) {
     val.innerText = text;
 }
 
-function updateSafetyPills() {
-    const isRev = (
-        latestOdomVx < -0.05
-        || currentOperationState === 'PHASE_3C'
-        || (currentOperationState === 'PAUSED' && lastActivePhase === 'PHASE_3C')
-    );
-    const dirTag = isRev ? 'REV' : 'FWD';
+const LIDAR_STATUS_LABELS = {
+    CLEAR: 'Ei esteitä',
+    CAUTION: 'Este vaara-alueella',
+    STOP: 'Välitön vaara'
+};
 
-    const applyPill = (pillId, valId, status, suffix = '') => {
+const VISION_STATUS_LABELS = {
+    CLEAR: 'Ei esteitä',
+    CAUTION: 'Henkilö vaara-alueella',
+    STOP: 'Välitön vaara'
+};
+
+function updateSafetyPills() {
+    const applyPill = (pillId, valId, status, labels) => {
         const pill = document.getElementById(pillId);
         const val = document.getElementById(valId);
         if (!pill || !val) return;
         pill.classList.remove('status-clear', 'status-caution', 'status-stop');
         if (status === 'STOP') {
             pill.classList.add('status-stop');
-            val.innerText = `SEIS${suffix}`;
+            val.innerText = labels.STOP;
         } else if (status === 'CAUTION') {
             pill.classList.add('status-caution');
-            val.innerText = `VAROITUS${suffix}`;
+            val.innerText = labels.CAUTION;
         } else {
             pill.classList.add('status-clear');
-            val.innerText = `VAPAA${suffix}`;
+            val.innerText = labels.CLEAR;
         }
     };
 
-    applyPill('pill-lidar', 'pill-lidar-val', lidarSafetyStatus, ` (${dirTag})`);
-    applyPill('pill-yolo', 'pill-yolo-val', visionSafetyStatus, '');
+    applyPill('pill-lidar', 'pill-lidar-val', lidarSafetyStatus, LIDAR_STATUS_LABELS);
+    applyPill('pill-yolo', 'pill-yolo-val', visionSafetyStatus, VISION_STATUS_LABELS);
 }
 
 const PHASE_ORDER = ['PHASE_1A', 'PHASE_2', 'PHASE_3A', 'PHASE_3B', 'PHASE_3C', 'PHASE_3D'];
@@ -1005,11 +1010,11 @@ lidarSafetyListener.subscribe((message) => {
     updateSafetyPills();
 
     if (lidarSafetyStatus === 'STOP') {
-        raiseStatefulAlarm('lidar_stop', 'CRIT', 'LiDAR: Este pysäytysalueella!', 'obstacle_detection');
+        raiseStatefulAlarm('lidar_stop', 'CRIT', 'LiDAR: Välitön vaara — pysäytetty', 'obstacle_detection');
         clearStatefulAlarm('lidar_caution');
     } else if (lidarSafetyStatus === 'CAUTION') {
         clearStatefulAlarm('lidar_stop');
-        raiseStatefulAlarm('lidar_caution', 'WARN', 'LiDAR: Este varoitusalueella — nopeutta laskettu', 'obstacle_detection');
+        raiseStatefulAlarm('lidar_caution', 'WARN', 'LiDAR: Este vaara-alueella — nopeutta laskettu', 'obstacle_detection');
     } else {
         clearStatefulAlarm('lidar_stop');
         clearStatefulAlarm('lidar_caution');
@@ -1028,11 +1033,11 @@ visionSafetyListener.subscribe((message) => {
     updateSafetyPills();
 
     if (visionSafetyStatus === 'STOP') {
-        raiseStatefulAlarm('vision_stop', 'CRIT', 'YOLO: Ihminen vaarallisen lähellä!', 'vision_node');
+        raiseStatefulAlarm('vision_stop', 'CRIT', 'Konenäkö: Välitön vaara — henkilö liian lähellä', 'vision_node');
         clearStatefulAlarm('vision_caution');
     } else if (visionSafetyStatus === 'CAUTION') {
         clearStatefulAlarm('vision_stop');
-        raiseStatefulAlarm('vision_caution', 'WARN', 'YOLO: Ihminen havaittu kamerakuvassa', 'vision_node');
+        raiseStatefulAlarm('vision_caution', 'WARN', 'Konenäkö: Henkilö vaara-alueella', 'vision_node');
     } else {
         clearStatefulAlarm('vision_stop');
         clearStatefulAlarm('vision_caution');
@@ -1330,17 +1335,17 @@ setInterval(() => {
         setDiagCard('diag-amcl', 'diag-amcl-val', 'ok', 'Lukittu');
     }
 
-    // LiDAR & YOLO publish on state changes, so show live status once connected
+    // LiDAR & Konenäkö publish on state changes, so show live status once connected
     if (!rosConnected) {
         setDiagCard('diag-lidar', 'diag-lidar-val', 'idle', 'Ei yhteyttä');
         setDiagCard('diag-yolo', 'diag-yolo-val', 'idle', 'Ei yhteyttä');
     } else {
         const lidarLvl = lidarSafetyStatus === 'STOP' ? 'err' : (lidarSafetyStatus === 'CAUTION' ? 'warn' : 'ok');
-        const lidarTxt = lidarSafetyStatus === 'STOP' ? 'SEIS' : (lidarSafetyStatus === 'CAUTION' ? 'VAROITUS' : 'VAPAA');
+        const lidarTxt = LIDAR_STATUS_LABELS[lidarSafetyStatus] || LIDAR_STATUS_LABELS.CLEAR;
         setDiagCard('diag-lidar', 'diag-lidar-val', lidarLvl, lidarTxt);
 
         const yoloLvl = visionSafetyStatus === 'STOP' ? 'err' : (visionSafetyStatus === 'CAUTION' ? 'warn' : 'ok');
-        const yoloTxt = visionSafetyStatus === 'STOP' ? 'SEIS' : (visionSafetyStatus === 'CAUTION' ? 'VAROITUS' : 'VAPAA');
+        const yoloTxt = VISION_STATUS_LABELS[visionSafetyStatus] || VISION_STATUS_LABELS.CLEAR;
         setDiagCard('diag-yolo', 'diag-yolo-val', yoloLvl, yoloTxt);
     }
 
