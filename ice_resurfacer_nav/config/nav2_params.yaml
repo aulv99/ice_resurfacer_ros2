@@ -254,7 +254,11 @@ planner_server:
   ros__parameters:
     expected_planner_frequency: 0.5
     use_sim_time: True
-    planner_plugins: ["GridBased", "GridBasedForward"]
+    # Permanently forward-only DUBIN SmacPlannerHybrid for Phases 1A, 3A, and 3D.
+    # (Phase 3C snow-pit reverse uses a dedicated closed-loop reverse arc in autonomy_seq,
+    # avoiding both ROS 2 Jazzy's static NodeHybrid::motion_table bug #5118 and runtime
+    # lookup-table rebuild stalls.)
+    planner_plugins: ["GridBased"]
     GridBased:
       plugin: "nav2_smac_planner::SmacPlannerHybrid"
       downsample_costmap: true            # 0.02m * 3 = 0.06m search grid (9x faster while preserving garage doorway)
@@ -265,35 +269,13 @@ planner_server:
       max_iterations: 2000000
       max_on_approach_iterations: 1000
       max_planning_time: 10.0
-      motion_model_for_search: "REEDS_SHEPP"
+      motion_model_for_search: "DUBIN"    # Strictly forward-only (never generates reverse segments or cusps)
       angle_quantization_bins: 72         # 5-degree increments
       analytic_expansion_ratio: 3.5
       analytic_expansion_max_length: 40.0 # Must be >= 5x min turning radius for open-ice expansions
       minimum_turning_radius: 4.2         # True 4.2m turning radius now that global_costmap resolution is 0.02m
-      reverse_penalty: 4.0                # Strongly avoid unnecessary reverse stubs on open ice
-      change_penalty: 8.0                 # Eliminates tiny gear-change cusps when a forward arc fits (0 penalty for pure reverse in 3C)
       non_straight_penalty: 1.2
       cost_penalty: 3.0                   # Encourages wide swings through low-cost open bay
-      retrospective_penalty: 0.015
-      smooth_path: true
-
-    GridBasedForward:
-      plugin: "nav2_smac_planner::SmacPlannerHybrid"
-      downsample_costmap: true            # Forward-only Dubins planner (never generates reverse segments or cusps)
-      downsampling_factor: 3
-      downsample_obstacle_heuristic: false
-      tolerance: 0.25
-      allow_unknown: true
-      max_iterations: 2000000
-      max_on_approach_iterations: 1000
-      max_planning_time: 10.0
-      motion_model_for_search: "DUBIN"
-      angle_quantization_bins: 72
-      analytic_expansion_ratio: 3.5
-      analytic_expansion_max_length: 40.0
-      minimum_turning_radius: 4.2
-      non_straight_penalty: 1.2
-      cost_penalty: 3.0
       retrospective_penalty: 0.015
       smooth_path: true
 

@@ -436,3 +436,54 @@ def generate_resurfacing_path(
         pv[i] = v_brake
 
     return px, py, pv
+
+
+def generate_snowpit_reverse_path(
+    start_x: float,
+    start_y: float,
+    target_x: float = -48.0,
+    target_y: float = -14.0,
+    turn_radius: float = 4.5,
+    reverse_speed: float = 0.60,
+    stop_speed: float = 0.15,
+    brake_decel: float = 0.35,
+    spacing: float = 0.10,
+):
+    """Build a smooth Ackermann reverse trajectory out of the snow pit toward the garage bay.
+
+    Starts facing South (-pi/2) at (start_x, start_y), reverses straight North out of the
+    snow pit, arcs 90 degrees CCW (nose rotates South -> East, tail swings West) with
+    constant radius >= turn_radius, then reverses straight West to (target_x, arc_end_y)
+    so the vehicle finishes aligned facing East (yaw = 0) toward the garage doorway.
+    Returns (px, py, pv) where pv holds positive speed magnitudes for reverse Pure Pursuit.
+    """
+    px, py, pv = [], [], []
+
+    # Stay well clear of the north bay wall (y ~ -7.9 m) even if a large pile stopped docking early
+    arc_end_y = min(-10.5, max(float(target_y), float(start_y) + turn_radius))
+    arc_start_y = arc_end_y - turn_radius
+    cx = float(start_x) - turn_radius
+    cy = arc_start_y
+
+    # 1. Straight reverse North out of snow pit
+    if arc_start_y - start_y > spacing:
+        sx, sy = sample_line((start_x, start_y), (start_x, arc_start_y), spacing=spacing)
+        append_segment(px, py, pv, sx, sy, reverse_speed)
+
+    # 2. Smooth 90 deg reverse arc: tail goes North -> West, nose rotates -pi/2 -> 0 (East)
+    sx, sy = sample_arc((cx, cy), turn_radius, 0.0, math.pi / 2.0, spacing=spacing)
+    append_segment(px, py, pv, sx, sy, reverse_speed)
+
+    # 3. Straight reverse West to straighten steering and line up with garage doorway
+    end_x = max(-49.5, min(float(target_x), cx - 1.5))
+    if cx - end_x > spacing:
+        sx, sy = sample_line((cx, arc_end_y), (end_x, arc_end_y), spacing=spacing)
+        append_segment(px, py, pv, sx, sy, reverse_speed)
+
+    # Smooth deceleration taper into the final stop (finish trigger is len - 5)
+    stop_idx = max(0, len(px) - 5)
+    for i in range(stop_idx, len(pv)):
+        pv[i] = min(pv[i], stop_speed)
+    apply_lookahead_braking_profile(px, py, pv, decel=brake_decel)
+
+    return px, py, pv

@@ -2,7 +2,6 @@
 """Master autonomy mission orchestrator for the autonomous ice resurfacer."""
 
 import math
-import os
 import numpy as np
 import rclpy
 from rclpy.action import ActionClient
@@ -26,7 +25,14 @@ from visualization_msgs.msg import Marker
 
 from .coverage_tracker import IceCoverageTracker
 from .geometry_utils import normalize_angle, quat_to_yaw, yaw_to_quat
-from .path_planner import DEFAULT_RINK, DEFAULT_SPEEDS, RinkGeometry, SpeedProfile, generate_resurfacing_path
+from .path_planner import (
+    DEFAULT_RINK,
+    DEFAULT_SPEEDS,
+    RinkGeometry,
+    SpeedProfile,
+    generate_resurfacing_path,
+    generate_snowpit_reverse_path,
+)
 from .pure_pursuit import PurePursuitController
 from .snowpile_detector import SnowpileConfig, SnowpileDetector
 
@@ -43,7 +49,7 @@ STATE_DESCRIPTIONS = {
     'PAUSED': 'Tauko',
 }
 
-NAV2_SPEED_LIMIT_PHASES = {'PHASE_1A', 'PHASE_3A', 'PHASE_3C', 'PHASE_3D'}
+NAV2_SPEED_LIMIT_PHASES = {'PHASE_1A', 'PHASE_3A', 'PHASE_3D'}
 
 
 class ZamboniMasterNode(Node):
@@ -64,6 +70,7 @@ class ZamboniMasterNode(Node):
         self.cmd_vel_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.state_pub = self.create_publisher(String, '/mission_state', 10)
         self.rviz_path_pub = self.create_publisher(Path, '/zamboni_static_path', 10)
+        self.reverse_plan_pub = self.create_publisher(Path, '/plan', 10)
         self.pile_marker_pub = self.create_publisher(Marker, '/detected_pile_marker', 10)
         self.speed_limit_pub = self.create_publisher(SpeedLimit, '/speed_limit', 10)
         self.coverage_pub = self.create_publisher(OccupancyGrid, '/ice_coverage_map', 1)
@@ -87,6 +94,7 @@ class ZamboniMasterNode(Node):
         self.paused_by_safety = False
         self.auto_resume_timer = None
         self.nav_goal_handle = None
+        self.nav_goal_seq = 0
         self.delay_timer = None
         self.current_nav2_speed_limit = 0.0
         self.conditioner_joint_pos = None
@@ -202,17 +210,6 @@ class ZamboniMasterNode(Node):
         self.declare_parameter('phase1_wall_y', -13.0)
         self.declare_parameter('phase1_wall_yaw', math.pi)
 
-        try:
-            from ament_index_python.packages import get_package_share_directory
-            nav_share = get_package_share_directory('ice_resurfacer_nav')
-            default_forward_bt = os.path.join(nav_share, 'config', 'navigate_to_pose_ackermann_forward.xml')
-        except Exception:
-            repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-            default_forward_bt = os.path.join(
-                repo_root, 'ice_resurfacer_nav', 'config', 'navigate_to_pose_ackermann_forward.xml'
-            )
-        self.declare_parameter('forward_bt_xml', default_forward_bt)
-
         # Phase 3 staging, snow-pit docking, reverse & garage park
         self.declare_parameter('staging_x', -41.50)
         self.declare_parameter('staging_y', -17.00)
@@ -249,7 +246,6 @@ class ZamboniMasterNode(Node):
         self.phase1_wall_x = float(self.get_parameter('phase1_wall_x').value)
         self.phase1_wall_y = float(self.get_parameter('phase1_wall_y').value)
         self.phase1_wall_yaw = float(self.get_parameter('phase1_wall_yaw').value)
-        self.forward_bt_xml = str(self.get_parameter('forward_bt_xml').value)
 
         self.staging_x = float(self.get_parameter('staging_x').value)
         self.staging_y = float(self.get_parameter('staging_y').value)
@@ -427,6 +423,9 @@ class ZamboniMasterNode(Node):
         elif restored_state == 'PHASE_3C':
             if self.phase3c_reversed:
                 self.start_exit_maneuver_3d()
+            elif len(self.pursuit.path_x) > 0 and self.pursuit.reverse:
+                self.pursuit.reset_velocity()
+                self.set_and_publish_state('PHASE_3C')
             else:
                 self.start_exit_maneuver_3c()
         elif restored_state is not None:
@@ -438,6 +437,7 @@ class ZamboniMasterNode(Node):
     # SHARED HELPERS, SAFETY INTERLOCKS & AUTO-RESUME
     # ============================================================
     def _cancel_active_timers_and_goals(self, cancel_log_msg=None):
+        self.nav_goal_seq += 1
         if self.delay_timer is not None:
             self.delay_timer.cancel()
             self.delay_timer = None
@@ -579,7 +579,7 @@ class ZamboniMasterNode(Node):
                         f'Rajoitetaan Nav2-nopeus {limit:.2f} m/s.'
                     )
                 self._set_nav2_speed_limit(limit)
-            elif self.mission_state == 'PHASE_2' and prev_status != 'CAUTION':
+            elif self.mission_state in ('PHASE_2', 'PHASE_3C') and prev_status != 'CAUTION':
                 self.get_logger().warn(
                     f'Este varoitusalueella (LiDAR: {self.lidar_safety_status}, YOLO: {self.vision_safety_status}). Hidastetaan.'
                 )
@@ -622,10 +622,35 @@ class ZamboniMasterNode(Node):
         self.coverage.reset()
         self._publish_coverage()
 
-    def _send_nav_goal(self, x: float, y: float, yaw: float, use_forward_bt: bool, on_result, on_reject=None, label=''):
+    def _publish_path_msg(self, publisher, px, py, reverse: bool = False):
+        path_msg = Path()
+        path_msg.header.frame_id = 'map'
+        path_msg.header.stamp = self.get_clock().now().to_msg()
+        yaw_offset = math.pi if reverse else 0.0
+        for i in range(len(px) - 1):
+            p = PoseStamped()
+            p.header = path_msg.header
+            p.pose.position.x = float(px[i])
+            p.pose.position.y = float(py[i])
+            tangent = math.atan2(py[i + 1] - py[i], px[i + 1] - px[i])
+            p.pose.orientation = yaw_to_quat(normalize_angle(tangent + yaw_offset))
+            path_msg.poses.append(p)
+        if len(px) > 0:
+            last_p = PoseStamped()
+            last_p.header = path_msg.header
+            last_p.pose.position.x = float(px[-1])
+            last_p.pose.position.y = float(py[-1])
+            last_p.pose.orientation = (
+                path_msg.poses[-1].pose.orientation if path_msg.poses else yaw_to_quat(0.0)
+            )
+            path_msg.poses.append(last_p)
+        publisher.publish(path_msg)
+
+    def _send_nav_goal(self, x: float, y: float, yaw: float, on_result, on_reject=None, label: str = ''):
+        self.nav_goal_seq += 1
+        seq = self.nav_goal_seq
+
         goal_msg = NavigateToPose.Goal()
-        if use_forward_bt:
-            goal_msg.behavior_tree = self.forward_bt_xml
         goal_msg.pose.header.frame_id = 'map'
         goal_msg.pose.header.stamp = self.get_clock().now().to_msg()
         goal_msg.pose.pose.position.x = float(x)
@@ -639,7 +664,7 @@ class ZamboniMasterNode(Node):
                 if on_reject is not None:
                     on_reject()
                 return
-            if self.mission_state in ['PAUSED', 'HALTED']:
+            if seq != self.nav_goal_seq or self.mission_state in ['PAUSED', 'HALTED']:
                 goal_handle.cancel_goal_async()
                 return
             self.nav_goal_handle = goal_handle
@@ -647,7 +672,7 @@ class ZamboniMasterNode(Node):
 
         def _on_done(future):
             self.nav_goal_handle = None
-            if self.mission_state in ['PAUSED', 'HALTED']:
+            if seq != self.nav_goal_seq or self.mission_state in ['PAUSED', 'HALTED']:
                 return
             on_result(future.result())
 
@@ -690,7 +715,7 @@ class ZamboniMasterNode(Node):
 
         self._send_nav_goal(
             self.phase1_wall_x, self.phase1_wall_y, self.phase1_wall_yaw,
-            use_forward_bt=True, on_result=_on_result, on_reject=_on_reject, label='Phase 1A',
+            on_result=_on_result, on_reject=_on_reject, label='Phase 1A',
         )
 
     # ============================================================
@@ -703,37 +728,21 @@ class ZamboniMasterNode(Node):
         px, py, pv = generate_resurfacing_path(start_pose_xy=start_xy, rink=self.rink, speeds=self.speeds)
 
         # Publish full Phase 2 path for RViz and path-tracking evaluation
-        path_msg = Path()
-        path_msg.header.frame_id = 'map'
-        path_msg.header.stamp = self.get_clock().now().to_msg()
-        for i in range(len(px) - 1):
-            p = PoseStamped()
-            p.header = path_msg.header
-            p.pose.position.x = float(px[i])
-            p.pose.position.y = float(py[i])
-            p.pose.orientation = yaw_to_quat(math.atan2(py[i + 1] - py[i], px[i + 1] - px[i]))
-            path_msg.poses.append(p)
-        if len(px) > 0:
-            last_p = PoseStamped()
-            last_p.header = path_msg.header
-            last_p.pose.position.x = float(px[-1])
-            last_p.pose.position.y = float(py[-1])
-            last_p.pose.orientation = (
-                path_msg.poses[-1].pose.orientation if path_msg.poses else yaw_to_quat(0.0)
-            )
-            path_msg.poses.append(last_p)
-        self.rviz_path_pub.publish(path_msg)
+        self._publish_path_msg(self.rviz_path_pub, px, py, reverse=False)
 
         now_sec = self.get_clock().now().nanoseconds * 1e-9
-        self.pursuit.set_path(px, py, pv, initial_speed=self.last_odom_vx, now_sec=now_sec)
+        self.pursuit.set_path(px, py, pv, initial_speed=self.last_odom_vx, now_sec=now_sec, reverse=False)
         self.set_and_publish_state('PHASE_2')
 
     def odom_callback(self, msg):
         self.last_odom_vx = float(msg.twist.twist.linear.x)
 
-        if self.mission_state != 'PHASE_2':
-            return
+        if self.mission_state == 'PHASE_2':
+            self._step_phase2_pursuit()
+        elif self.mission_state == 'PHASE_3C' and not self.phase3c_reversed:
+            self._step_phase3c_reverse()
 
+    def _step_phase2_pursuit(self):
         if self._get_effective_safety_status('PHASE_2') == 'STOP':
             self._trigger_safety_pause('Turvalukko')
             return
@@ -772,6 +781,36 @@ class ZamboniMasterNode(Node):
         twist.angular.z = angular_z
         self.cmd_vel_pub.publish(twist)
 
+    def _step_phase3c_reverse(self):
+        if self._get_effective_safety_status('PHASE_3C') == 'STOP':
+            self._trigger_safety_pause('Turvalukko')
+            return
+
+        pose = self._get_map_pose()
+        if pose is None:
+            return
+        rx, ry, ryaw = pose
+
+        speed_cap = self.reverse_caution_speed if self.current_safety_status == 'CAUTION' else None
+        now_sec = self.get_clock().now().nanoseconds * 1e-9
+        finished, linear_x, angular_z = self.pursuit.compute_command(
+            rx, ry, ryaw, now_sec=now_sec, speed_cap=speed_cap
+        )
+
+        if finished:
+            self.phase3c_reversed = True
+            self.publish_zero_velocity()
+            self.get_logger().info('Peruutettu pois lumikasalta. Pysähdytään hetkeksi ennen talliin ajoa...')
+            if self.delay_timer is not None:
+                self.delay_timer.cancel()
+            self.delay_timer = self.create_timer(1.0, self._start_garage_park_after_stop)
+            return
+
+        twist = Twist()
+        twist.linear.x = linear_x
+        twist.angular.z = angular_z
+        self.cmd_vel_pub.publish(twist)
+
     # ============================================================
     # PHASE 3A: DIRECT APPROACH TO SNOW PIT STAGING POSE
     # ============================================================
@@ -797,7 +836,7 @@ class ZamboniMasterNode(Node):
 
         self._send_nav_goal(
             self.staging_x, self.staging_y, self.staging_yaw,
-            use_forward_bt=True, on_result=_on_result, label='Phase 3A',
+            on_result=_on_result, label='Phase 3A',
         )
 
     # ============================================================
@@ -918,30 +957,28 @@ class ZamboniMasterNode(Node):
         self.start_exit_maneuver_3c()
 
     # ============================================================
-    # PHASE 3C: NAV2/MPPI REVERSE OUT OF SNOW PIT
+    # PHASE 3C: CLOSED-LOOP REVERSE ARC OUT OF SNOW PIT
     # ============================================================
     def start_exit_maneuver_3c(self):
+        pose = self._get_map_pose()
+        start_x, start_y = (pose[0], pose[1]) if pose is not None else (self.staging_x, -21.0)
+        px, py, pv = generate_snowpit_reverse_path(
+            start_x=start_x,
+            start_y=start_y,
+            target_x=self.reverse_x,
+            target_y=self.reverse_y,
+            spacing=self.rink.point_spacing,
+        )
+        self._publish_path_msg(self.reverse_plan_pub, px, py, reverse=True)
+
         self.get_logger().info(
-            f'Vaihe 3C: Peruutetaan pois lumikasalta pisteeseen ({self.reverse_x:.2f}, {self.reverse_y:.2f})'
+            f'Vaihe 3C: Peruutetaan pois lumikasalta ({start_x:.2f}, {start_y:.2f}) -> '
+            f'({px[-1]:.2f}, {py[-1]:.2f})'
         )
         self.phase3c_reversed = False
+        now_sec = self.get_clock().now().nanoseconds * 1e-9
+        self.pursuit.set_path(px, py, pv, initial_speed=0.0, now_sec=now_sec, reverse=True)
         self.set_and_publish_state('PHASE_3C')
-
-        def _on_result(result):
-            if result.status == GoalStatus.STATUS_SUCCEEDED:
-                self.phase3c_reversed = True
-                self.publish_zero_velocity()
-                self.get_logger().info('Peruutettu pois lumikasalta. Pysähdytään hetkeksi ennen talliin ajoa...')
-                if self.delay_timer is not None:
-                    self.delay_timer.cancel()
-                self.delay_timer = self.create_timer(1.0, self._start_garage_park_after_stop)
-            else:
-                self.get_logger().error(f'Vaihe 3C epäonnistui (status: {result.status})')
-
-        self._send_nav_goal(
-            self.reverse_x, self.reverse_y, self.reverse_yaw,
-            use_forward_bt=False, on_result=_on_result, label='Phase 3C',
-        )
 
     def _start_garage_park_after_stop(self):
         if self.delay_timer is not None:
@@ -972,7 +1009,7 @@ class ZamboniMasterNode(Node):
 
         self._send_nav_goal(
             self.garage_x, self.garage_y, self.garage_yaw,
-            use_forward_bt=True, on_result=_on_result, label='Phase 3D',
+            on_result=_on_result, label='Phase 3D',
         )
 
 

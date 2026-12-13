@@ -19,6 +19,7 @@ from ice_resurfacer_control.path_planner import (
     DEFAULT_RINK,
     DEFAULT_SPEEDS,
     generate_resurfacing_path,
+    generate_snowpit_reverse_path,
 )
 from ice_resurfacer_control.pure_pursuit import PurePursuitController
 from ice_resurfacer_control.snowpile_detector import SnowpileConfig, SnowpileDetector
@@ -153,6 +154,49 @@ def test_pure_pursuit_ramp_steering_and_completion():
     pp.current_index = len(px) - 7
     fin_end, vx_end, wz_end = pp.compute_command(19.7, 0.0, 0.0, now_sec=1.4)
     assert fin_end and vx_end == 0.0 and wz_end == 0.0
+
+
+def test_phase3c_snowpit_reverse_closed_loop_ackermann():
+    """Verify Phase 3C reverse path + reverse Pure Pursuit converges inside the bay."""
+    for start_y in (-22.5, -20.0, -17.5):
+        px, py, pv = generate_snowpit_reverse_path(
+            start_x=-41.5,
+            start_y=start_y,
+            target_x=-48.0,
+            target_y=-14.0,
+        )
+        pp = PurePursuitController(speeds=DEFAULT_SPEEDS)
+        t = 0.0
+        dt = 0.05
+        pp.set_path(px, py, pv, initial_speed=0.0, now_sec=t, reverse=True)
+
+        x, y, yaw = -41.5, start_y, -math.pi / 2.0
+        finished = False
+        for _ in range(1200):  # up to 60 s
+            t += dt
+            finished, vx, wz = pp.compute_command(x, y, yaw, now_sec=t)
+            if finished:
+                break
+            assert vx <= 0.0, f'Expected reverse velocity, got {vx}'
+            # Apply the exact drive_bridge Ackermann R_min=3.60 m clamp
+            abs_vx = abs(vx)
+            if abs_vx >= 0.04:
+                max_wz = abs_vx / 3.60
+                wz = max(-max_wz, min(max_wz, wz))
+            else:
+                wz = 0.0
+            x += vx * math.cos(yaw) * dt
+            y += vx * math.sin(yaw) * dt
+            yaw = normalize_angle(yaw + wz * dt)
+            # Must remain strictly inside concrete bay free space (x in [-52.9,-38], y in [-25.7,-7.9])
+            assert -51.0 <= x <= -39.5, f'X left bay bounds: {x:.2f}'
+            assert -25.0 <= y <= -9.5, f'Y left bay bounds: {y:.2f}'
+
+        assert finished, f'Reverse pursuit did not finish from start_y={start_y}'
+        assert math.hypot(x - px[-1], y - py[-1]) < 0.75
+        assert abs(normalize_angle(yaw - 0.0)) < math.radians(10.0), (
+            f'Final heading not aligned East toward garage: {math.degrees(yaw):.1f} deg'
+        )
 
 
 # ============================================================

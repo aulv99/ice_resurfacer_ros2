@@ -32,14 +32,16 @@ class PurePursuitController:
         self.current_index = 0
         self.current_cmd_v = 0.0
         self.last_cmd_time_sec = None
+        self.reverse = False
 
-    def set_path(self, px, py, pv, initial_speed: float = 0.0, now_sec=None):
+    def set_path(self, px, py, pv, initial_speed: float = 0.0, now_sec=None, reverse: bool = False):
         """Load a new trajectory and seed longitudinal velocity for bump-free handoff."""
         self.path_x = np.asarray(px, dtype=np.float64)
         self.path_y = np.asarray(py, dtype=np.float64)
         self.path_v = np.asarray(pv, dtype=np.float64)
         self.current_index = 0
-        self.current_cmd_v = max(0.0, min(self.speeds.staging, float(initial_speed)))
+        self.reverse = bool(reverse)
+        self.current_cmd_v = max(0.0, min(self.speeds.staging, abs(float(initial_speed))))
         self.last_cmd_time_sec = now_sec
 
     def reset_velocity(self):
@@ -96,8 +98,10 @@ class PurePursuitController:
         elif desired_v < self.current_cmd_v:
             self.current_cmd_v = max(desired_v, self.current_cmd_v - self.speeds.max_linear_decel * dt)
 
-        alpha = normalize_angle(math.atan2(target_y - ry, target_x - rx) - ryaw)
+        travel_yaw = normalize_angle(ryaw + math.pi) if self.reverse else ryaw
+        alpha = normalize_angle(math.atan2(target_y - ry, target_x - rx) - travel_yaw)
         curvature = (2.0 * math.sin(alpha)) / lookahead_dist
         angular_z = self.current_cmd_v * curvature
+        linear_x = -self.current_cmd_v if self.reverse else self.current_cmd_v
 
-        return False, float(self.current_cmd_v), float(angular_z)
+        return False, float(linear_x), float(angular_z)
