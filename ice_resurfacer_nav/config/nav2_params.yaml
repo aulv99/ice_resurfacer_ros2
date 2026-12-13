@@ -50,7 +50,7 @@ controller_server:
       temperature: 0.3
       gamma: 0.015
       motion_model: "Ackermann"
-      visualize: true                   # Set true only when debugging (use step 40/7 below to keep RViz fast)
+      visualize: false                   # Set true only when debugging (use step 40/7 below to keep RViz fast)
       regenerate_noises: true
       retry_attempt_limit: 2
 

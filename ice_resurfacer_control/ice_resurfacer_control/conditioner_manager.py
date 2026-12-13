@@ -15,16 +15,24 @@ class ConditionerManager(Node):
         self.get_logger().info("Jäänhoitolaitteisto käynnistyy...")
 
         # ---------------------------------------------------------
-        # STATE TRACKING
+        # PARAMETERS & STATE TRACKING
         # ---------------------------------------------------------
+        self.declare_parameter('max_vehicle_speed', 2.50)
+        self.declare_parameter('max_water_valve_opening', 1.00)
+        self.declare_parameter('max_auger_speed', 15.0)
+        self.declare_parameter('water_tank_capacity', 727.0)
+        self.declare_parameter('fuel_tank_capacity', 100.0)
+        self.declare_parameter('water_flow_rate', 0.5)
+
         self.current_mission_state = 'IDLE'
-        self.MAX_WATER_VALVE_OPENING = 1.00 # 0-100 % Open
-        self.MAX_AUGER_SPEED = 15.0         # rad/s
-        self.MAX_TANK_CAPACITY = 727.0
-        self.MAX_FUEL_CAPACITY = 100.0
-        self.current_fuel_capacity = self.MAX_FUEL_CAPACITY      
+        self.MAX_VEHICLE_SPEED = float(self.get_parameter('max_vehicle_speed').value)
+        self.MAX_WATER_VALVE_OPENING = float(self.get_parameter('max_water_valve_opening').value)
+        self.MAX_AUGER_SPEED = float(self.get_parameter('max_auger_speed').value)
+        self.MAX_TANK_CAPACITY = float(self.get_parameter('water_tank_capacity').value)
+        self.MAX_FUEL_CAPACITY = float(self.get_parameter('fuel_tank_capacity').value)
+        self.current_fuel_capacity = self.MAX_FUEL_CAPACITY
         self.current_water_capacity = self.MAX_TANK_CAPACITY
-        self.WATER_FLOW_RATE = 0.5
+        self.WATER_FLOW_RATE = float(self.get_parameter('water_flow_rate').value)
         self.current_valve_opening = 0.0
         self.current_velocity = 0.0
 
@@ -116,8 +124,7 @@ class ConditionerManager(Node):
         """ Feedforward control for the water valve based on vehicle speed and auger control"""
         if self.current_mission_state == 'PHASE_2':
             current_speed = abs(msg.linear.x) # Added absolute value to avoid issues reversing
-            MAX_VEHICLE_SPEED = 2.0
-            speed_ratio = min(current_speed / MAX_VEHICLE_SPEED, 1.0)
+            speed_ratio = min(current_speed / self.MAX_VEHICLE_SPEED, 1.0)
             # Map to the 90-degree valve opening
             valve_position = speed_ratio * self.MAX_WATER_VALVE_OPENING
             self.current_valve_opening = speed_ratio

@@ -1,0 +1,134 @@
+# ==============================================================================
+# Autonomous Ice Resurfacer - Centralized Mission & Site Parameters
+# ==============================================================================
+# Loaded by ice_resurfacer_control/launch/autonomy_stack.launch.py.
+# Override at launch with: params_file:=/path/to/custom_rink.yaml
+
+Zamboni_AI:
+  ros__parameters:
+    # --- Rink & Conditioner Geometry (m) ---
+    rink_length: 59.99
+    rink_width: 29.99
+    corner_radius: 8.5
+    conditioner_width: 2.13
+    conditioner_length: 0.75
+    conditioner_offset_x: -1.09        # Rear of base_link (URDF conditioner_joint origin)
+    conditioner_down_threshold: 0.15   # Joint position (0.0=up, 0.2=down) gating coverage paint
+    lane_spacing: 1.9
+    point_spacing: 0.10
+    margin_straight: 0.02
+    margin_corner: 0.02
+    margin_garage_corner: 0.22         # Extra clearance past open bottom-left garage doorway
+
+    # --- Tiered Resurfacing Speeds (m/s) & Accel/Decel Limits (m/s^2) ---
+    outer_wall_straight_speed: 1.20
+    outer_wall_corner_speed: 0.75
+    garage_corner_speed: 0.50
+    inner_wall_straight_speed: 2.00
+    inner_wall_corner_speed: 1.40
+    sweep_straight_speed: 2.50
+    sweep_corner_speed: 1.50
+    exit_arc_speed: 1.00
+    staging_speed: 0.50
+    caution_speed: 0.50
+    reverse_caution_speed: 0.30
+    max_linear_accel: 0.25
+    max_linear_decel: 0.80
+    path_braking_decel: 0.40
+    exit_stop_decel: 0.20
+    exit_stop_speed: 0.12
+
+    # --- Safety & Garage Reset Geofence ---
+    safety_auto_resume_sec: 3.0        # Set <= 0.0 to disable automatic resume after clear
+    garage_geofence_x_min: -38.0
+    garage_geofence_x_max: -32.0
+    garage_geofence_y_min: -12.0
+    garage_geofence_y_max: -8.0
+
+    # --- Phase 1A: Direct Forward Garage-to-Wall Alignment ---
+    phase1_wall_x: -10.0
+    phase1_wall_y: -13.0
+    phase1_wall_yaw: 3.141592653589793
+
+    # --- Phase 3A: Snow Pit Staging Pose ---
+    staging_x: -41.50
+    staging_y: -17.00
+    staging_yaw: -1.5707963267948966
+
+    # --- Phase 3B: Static-Map Subtracted Snowpile Detection & Docking ---
+    pit_x_min: -44.00
+    pit_x_max: -38.50
+    pit_y_min: -25.50
+    pit_y_max: -21.00
+    wall_subtraction_margin: 0.18
+    detect_x_min: 2.60
+    detect_y_abs_max: 2.20
+    min_cluster_points: 8
+    min_cluster_width: 0.80
+    max_cluster_width: 4.50
+    min_surface_roughness: 0.02
+    required_confirm_frames: 5
+    bumper_x_offset: 2.55
+    target_standoff: 0.50
+    dock_speed: 0.30
+    fallback_min_y: -25.50
+    unload_duration_sec: 5.0
+
+    # --- Phase 3C: Reverse Out of Snow Pit ---
+    reverse_x: -48.00
+    reverse_y: -14.00
+    reverse_yaw: 0.0
+
+    # --- Phase 3D: Final Forward Garage Park ---
+    garage_x: -36.50
+    garage_y: -10.25
+    garage_yaw: 0.0
+
+obstacle_detection:
+  ros__parameters:
+    corridor_half_width: 1.08          # Protects full 2.13 m conditioner width
+    front_bumper_x: 2.65               # Just ahead of 2.62 m front bumper/roller
+    rear_bumper_x: 1.65                # Just behind 1.60 m rear conditioner/LiDAR
+    min_stop_distance: 1.5
+    max_stop_distance: 3.0
+    caution_extra_distance: 2.0
+    min_turn_radius: 3.5
+    wall_subtraction_margin: 0.45      # Static wall dilation (absorbs ~3 deg corner AMCL lag)
+    min_obstacle_points: 3
+    confirm_frames: 2
+    clear_frames: 3
+    # Snow-pit dump ROI excluded from LiDAR novelty (YOLO still guards humans here)
+    pit_x_min: -44.00
+    pit_x_max: -38.50
+    pit_y_min: -25.50
+    pit_y_max: -21.00
+
+drive_bridge:
+  ros__parameters:
+    min_turning_radius: 3.60           # True 4-wheel non-saturating limit is 3.55 m
+    min_linear_speed_for_steering: 0.04
+    full_steering_speed: 0.15
+
+conditioner_manager:
+  ros__parameters:
+    max_vehicle_speed: 2.50            # Matches sweep_straight_speed for proportional water flow
+    max_water_valve_opening: 1.00
+    max_auger_speed: 15.0
+    water_tank_capacity: 727.0
+    fuel_tank_capacity: 100.0
+    water_flow_rate: 0.5
+
+yolo_vision:
+  ros__parameters:
+    conf_threshold: 0.50
+    caution_height_ratio: 0.16
+    stop_height_ratio: 0.33
+    roi_x_min: 0.10
+    roi_x_max: 0.90
+    debounce_frames: 2
+    hold_duration_sec: 0.8
+
+position_error:
+  ros__parameters:
+    gt_topic: '/ground_truth_pose'
+    gt_msg_type: 'auto'

@@ -14,7 +14,15 @@ class DriveBridge(Node):
 
     def __init__(self):
         super().__init__('drive_bridge')
-        
+
+        self.declare_parameter('min_turning_radius', self.MIN_TURNING_RADIUS)
+        self.declare_parameter('min_linear_speed_for_steering', self.MIN_LINEAR_SPEED_FOR_STEERING)
+        self.declare_parameter('full_steering_speed', self.FULL_STEERING_SPEED)
+
+        self.min_turning_radius = float(self.get_parameter('min_turning_radius').value)
+        self.min_linear_speed = float(self.get_parameter('min_linear_speed_for_steering').value)
+        self.full_steering_speed = float(self.get_parameter('full_steering_speed').value)
+
         self.subscription = self.create_subscription(
             Twist,
             '/cmd_vel', 
@@ -26,19 +34,24 @@ class DriveBridge(Node):
             '/ackermann_steering_controller/reference',
             10)
             
-        print("BRIDGE ACTIVE: Forwarding /cmd_vel -> /ackermann_steering_controller/reference (Ackermann R_min guard=3.60m)", flush=True)
+        print(
+            f"BRIDGE ACTIVE: Forwarding /cmd_vel -> /ackermann_steering_controller/reference "
+            f"(Ackermann R_min guard={self.min_turning_radius:.2f}m)",
+            flush=True,
+        )
 
     def listener_callback(self, msg):
         vx = float(msg.linear.x)
         wz = float(msg.angular.z)
 
         abs_vx = abs(vx)
-        if abs_vx < self.MIN_LINEAR_SPEED_FOR_STEERING:
+        if abs_vx < self.min_linear_speed:
             wz = 0.0
         else:
             # Smoothly taper steering authority near zero speed to prevent wheel twitching at gear changes/stops
-            scale = min(1.0, (abs_vx - self.MIN_LINEAR_SPEED_FOR_STEERING) / (self.FULL_STEERING_SPEED - self.MIN_LINEAR_SPEED_FOR_STEERING))
-            max_wz = (abs_vx / self.MIN_TURNING_RADIUS) * scale
+            span = max(1e-3, self.full_steering_speed - self.min_linear_speed)
+            scale = min(1.0, (abs_vx - self.min_linear_speed) / span)
+            max_wz = (abs_vx / self.min_turning_radius) * scale
             if wz > max_wz:
                 wz = max_wz
             elif wz < -max_wz:

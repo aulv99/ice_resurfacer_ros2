@@ -20,13 +20,21 @@ class YoloVisionNode(Node):
         self.bridge = CvBridge()
 
         # --- Detection & Safety Tuning Parameters ---
-        self.conf_threshold = 0.50         # Minimum YOLO confidence for 'person'
-        self.caution_height_ratio = 0.16   # >= 15% of frame height -> CAUTION
-        self.stop_height_ratio = 0.33      # >= 50% of frame height -> STOP
-        self.roi_x_min = 0.10              # Ignore outer 10% left edge (benches/spectators)
-        self.roi_x_max = 0.90              # Ignore outer 10% right edge
-        self.debounce_frames = 2           # Consecutive frames required to trigger
-        self.hold_duration_sec = 0.8       # Hold alert briefly after person leaves frame
+        self.declare_parameter('conf_threshold', 0.50)
+        self.declare_parameter('caution_height_ratio', 0.16)
+        self.declare_parameter('stop_height_ratio', 0.33)
+        self.declare_parameter('roi_x_min', 0.10)
+        self.declare_parameter('roi_x_max', 0.90)
+        self.declare_parameter('debounce_frames', 2)
+        self.declare_parameter('hold_duration_sec', 0.8)
+
+        self.conf_threshold = float(self.get_parameter('conf_threshold').value)
+        self.caution_height_ratio = float(self.get_parameter('caution_height_ratio').value)
+        self.stop_height_ratio = float(self.get_parameter('stop_height_ratio').value)
+        self.roi_x_min = float(self.get_parameter('roi_x_min').value)
+        self.roi_x_max = float(self.get_parameter('roi_x_max').value)
+        self.debounce_frames = int(self.get_parameter('debounce_frames').value)
+        self.hold_duration_sec = float(self.get_parameter('hold_duration_sec').value)
 
         # --- State Tracking ---
         self.current_status = 'CLEAR'

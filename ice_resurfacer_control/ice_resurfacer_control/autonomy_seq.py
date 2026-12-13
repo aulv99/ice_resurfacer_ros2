@@ -26,18 +26,10 @@ from visualization_msgs.msg import Marker
 
 from .coverage_tracker import IceCoverageTracker
 from .geometry_utils import normalize_angle, quat_to_yaw, yaw_to_quat
-from .path_planner import DEFAULT_RINK, DEFAULT_SPEEDS, generate_resurfacing_path
+from .path_planner import DEFAULT_RINK, DEFAULT_SPEEDS, RinkGeometry, SpeedProfile, generate_resurfacing_path
 from .pure_pursuit import PurePursuitController
 from .snowpile_detector import SnowpileConfig, SnowpileDetector
 
-
-CONDITIONER_DOWN_THRESHOLD = 0.15  # Joint position (0.0=up, 0.2=down) to gate coverage painting
-
-# Garage geofence for post-halt reset verification
-GARAGE_X_BACK = -38.0
-GARAGE_X_FRONT = -32.0
-GARAGE_Y_RIGHT = -12.0
-GARAGE_Y_LEFT = -8.0
 
 STATE_DESCRIPTIONS = {
     'PHASE_1A': '1A: Ajetaan jäälle',
@@ -60,12 +52,12 @@ class ZamboniMasterNode(Node):
     def __init__(self):
         super().__init__('Zamboni_AI')
 
-        # --- Core Composed Modules ---
-        self.rink = DEFAULT_RINK
-        self.speeds = DEFAULT_SPEEDS
+        # --- Parameters & Core Composed Modules ---
+        self._declare_and_load_parameters()
         self.pursuit = PurePursuitController(speeds=self.speeds)
         self.coverage = IceCoverageTracker(rink=self.rink)
         self.coverage_update_counter = 0
+        self.snowpile = SnowpileDetector(self.snowpile_cfg)
 
         # --- Action Clients & Publishers ---
         self._nav_to_pose_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
@@ -76,10 +68,6 @@ class ZamboniMasterNode(Node):
         self.speed_limit_pub = self.create_publisher(SpeedLimit, '/speed_limit', 10)
         self.coverage_pub = self.create_publisher(OccupancyGrid, '/ice_coverage_map', 1)
         self.coverage_percent_pub = self.create_publisher(Float32, '/ice_coverage_percent', 10)
-
-        # --- Parameters ---
-        self._declare_and_load_parameters()
-        self.snowpile = SnowpileDetector(self.snowpile_cfg)
 
         # --- ROS 2 Services ---
         self.start_srv = self.create_service(Trigger, '/start_sequence', self.start_callback)
@@ -131,9 +119,83 @@ class ZamboniMasterNode(Node):
         )
 
     def _declare_and_load_parameters(self):
-        # Safety auto-resume
+        # Rink & conditioner geometry
+        self.declare_parameter('rink_length', DEFAULT_RINK.rink_length)
+        self.declare_parameter('rink_width', DEFAULT_RINK.rink_width)
+        self.declare_parameter('corner_radius', DEFAULT_RINK.corner_radius)
+        self.declare_parameter('conditioner_width', DEFAULT_RINK.conditioner_width)
+        self.declare_parameter('conditioner_length', DEFAULT_RINK.conditioner_length)
+        self.declare_parameter('conditioner_offset_x', DEFAULT_RINK.conditioner_offset_x)
+        self.declare_parameter('conditioner_down_threshold', 0.15)
+        self.declare_parameter('lane_spacing', DEFAULT_RINK.lane_spacing)
+        self.declare_parameter('point_spacing', DEFAULT_RINK.point_spacing)
+        self.declare_parameter('margin_straight', DEFAULT_RINK.margin_straight)
+        self.declare_parameter('margin_corner', DEFAULT_RINK.margin_corner)
+        self.declare_parameter('margin_garage_corner', DEFAULT_RINK.margin_garage_corner)
+
+        # Tiered speed profiles & longitudinal ramps
+        self.declare_parameter('outer_wall_straight_speed', DEFAULT_SPEEDS.outer_wall_straight)
+        self.declare_parameter('outer_wall_corner_speed', DEFAULT_SPEEDS.outer_wall_corner)
+        self.declare_parameter('garage_corner_speed', DEFAULT_SPEEDS.garage_corner)
+        self.declare_parameter('inner_wall_straight_speed', DEFAULT_SPEEDS.inner_wall_straight)
+        self.declare_parameter('inner_wall_corner_speed', DEFAULT_SPEEDS.inner_wall_corner)
+        self.declare_parameter('sweep_straight_speed', DEFAULT_SPEEDS.sweep_straight)
+        self.declare_parameter('sweep_corner_speed', DEFAULT_SPEEDS.sweep_corner)
+        self.declare_parameter('exit_arc_speed', DEFAULT_SPEEDS.exit_arc)
+        self.declare_parameter('staging_speed', DEFAULT_SPEEDS.staging)
+        self.declare_parameter('caution_speed', DEFAULT_SPEEDS.caution)
+        self.declare_parameter('reverse_caution_speed', 0.30)
+        self.declare_parameter('max_linear_accel', DEFAULT_SPEEDS.max_linear_accel)
+        self.declare_parameter('max_linear_decel', DEFAULT_SPEEDS.max_linear_decel)
+        self.declare_parameter('path_braking_decel', DEFAULT_SPEEDS.path_braking_decel)
+        self.declare_parameter('exit_stop_decel', DEFAULT_SPEEDS.exit_stop_decel)
+        self.declare_parameter('exit_stop_speed', DEFAULT_SPEEDS.exit_stop_speed)
+
+        # Safety auto-resume & garage geofence
         self.declare_parameter('safety_auto_resume_sec', 3.0)
+        self.declare_parameter('garage_geofence_x_min', -38.0)
+        self.declare_parameter('garage_geofence_x_max', -32.0)
+        self.declare_parameter('garage_geofence_y_min', -12.0)
+        self.declare_parameter('garage_geofence_y_max', -8.0)
+
+        self.rink = RinkGeometry(
+            rink_length=float(self.get_parameter('rink_length').value),
+            rink_width=float(self.get_parameter('rink_width').value),
+            corner_radius=float(self.get_parameter('corner_radius').value),
+            conditioner_width=float(self.get_parameter('conditioner_width').value),
+            conditioner_length=float(self.get_parameter('conditioner_length').value),
+            conditioner_offset_x=float(self.get_parameter('conditioner_offset_x').value),
+            lane_spacing=float(self.get_parameter('lane_spacing').value),
+            point_spacing=float(self.get_parameter('point_spacing').value),
+            margin_straight=float(self.get_parameter('margin_straight').value),
+            margin_corner=float(self.get_parameter('margin_corner').value),
+            margin_garage_corner=float(self.get_parameter('margin_garage_corner').value),
+        )
+        self.conditioner_down_threshold = float(self.get_parameter('conditioner_down_threshold').value)
+
+        self.speeds = SpeedProfile(
+            outer_wall_straight=float(self.get_parameter('outer_wall_straight_speed').value),
+            outer_wall_corner=float(self.get_parameter('outer_wall_corner_speed').value),
+            garage_corner=float(self.get_parameter('garage_corner_speed').value),
+            inner_wall_straight=float(self.get_parameter('inner_wall_straight_speed').value),
+            inner_wall_corner=float(self.get_parameter('inner_wall_corner_speed').value),
+            sweep_straight=float(self.get_parameter('sweep_straight_speed').value),
+            sweep_corner=float(self.get_parameter('sweep_corner_speed').value),
+            exit_arc=float(self.get_parameter('exit_arc_speed').value),
+            staging=float(self.get_parameter('staging_speed').value),
+            caution=float(self.get_parameter('caution_speed').value),
+            max_linear_accel=float(self.get_parameter('max_linear_accel').value),
+            max_linear_decel=float(self.get_parameter('max_linear_decel').value),
+            path_braking_decel=float(self.get_parameter('path_braking_decel').value),
+            exit_stop_decel=float(self.get_parameter('exit_stop_decel').value),
+            exit_stop_speed=float(self.get_parameter('exit_stop_speed').value),
+        )
+        self.reverse_caution_speed = float(self.get_parameter('reverse_caution_speed').value)
         self.safety_auto_resume_sec = float(self.get_parameter('safety_auto_resume_sec').value)
+        self.garage_geofence_x_min = float(self.get_parameter('garage_geofence_x_min').value)
+        self.garage_geofence_x_max = float(self.get_parameter('garage_geofence_x_max').value)
+        self.garage_geofence_y_min = float(self.get_parameter('garage_geofence_y_min').value)
+        self.garage_geofence_y_max = float(self.get_parameter('garage_geofence_y_max').value)
 
         # Phase 1 direct forward-only wall alignment
         self.declare_parameter('phase1_wall_x', -10.0)
@@ -286,7 +348,10 @@ class ZamboniMasterNode(Node):
             return response
 
         rx, ry, _ = pose
-        if GARAGE_X_BACK <= rx <= GARAGE_X_FRONT and GARAGE_Y_RIGHT <= ry <= GARAGE_Y_LEFT:
+        if (
+            self.garage_geofence_x_min <= rx <= self.garage_geofence_x_max
+            and self.garage_geofence_y_min <= ry <= self.garage_geofence_y_max
+        ):
             self.get_logger().info('Jääkone on turvallisesti tallissa. Viat kuitattu.')
             self.coverage_reset()
             self.phase3b_unloading = False
@@ -506,7 +571,7 @@ class ZamboniMasterNode(Node):
             self._trigger_safety_pause('Este havaittu')
         elif eff_status == 'CAUTION':
             if self.mission_state in NAV2_SPEED_LIMIT_PHASES:
-                limit = 0.30 if self.mission_state == 'PHASE_3C' else self.speeds.caution
+                limit = self.reverse_caution_speed if self.mission_state == 'PHASE_3C' else self.speeds.caution
                 if self.current_nav2_speed_limit == 0.0:
                     self.get_logger().warn(
                         f'Este varoitusalueella tilassa {self.mission_state} '
@@ -532,7 +597,7 @@ class ZamboniMasterNode(Node):
 
         if new_state in NAV2_SPEED_LIMIT_PHASES:
             eff = self._get_effective_safety_status(new_state)
-            limit = 0.30 if new_state == 'PHASE_3C' else self.speeds.caution
+            limit = self.reverse_caution_speed if new_state == 'PHASE_3C' else self.speeds.caution
             self._set_nav2_speed_limit(limit if eff == 'CAUTION' else 0.0)
         else:
             self._set_nav2_speed_limit(0.0)
@@ -681,7 +746,7 @@ class ZamboniMasterNode(Node):
         # Paint conditioner coverage only when blade is actually lowered
         blade_down = (
             self.conditioner_joint_pos is None
-            or self.conditioner_joint_pos >= CONDITIONER_DOWN_THRESHOLD
+            or self.conditioner_joint_pos >= self.conditioner_down_threshold
         )
         if blade_down:
             self.coverage.paint_conditioner(rx, ry, ryaw)
