@@ -12,21 +12,7 @@ from std_msgs.msg import String
 from visualization_msgs.msg import Marker
 import tf2_ros
 
-
-def dilate_mask(mask, radius_cells):
-    """Separable 2D binary dilation using pure NumPy."""
-    if radius_cells <= 0:
-        return mask
-    padded_x = np.pad(mask, ((0, 0), (radius_cells, radius_cells)), mode='constant', constant_values=False)
-    horiz = np.zeros_like(mask)
-    for dx in range(2 * radius_cells + 1):
-        horiz |= padded_x[:, dx:dx + mask.shape[1]]
-
-    padded_y = np.pad(horiz, ((radius_cells, radius_cells), (0, 0)), mode='constant', constant_values=False)
-    vert = np.zeros_like(mask)
-    for dy in range(2 * radius_cells + 1):
-        vert |= padded_y[dy:dy + mask.shape[0], :]
-    return vert
+from .geometry_utils import dilate_mask, quat_to_yaw
 
 
 class ObstacleDetection(Node):
@@ -144,14 +130,8 @@ class ObstacleDetection(Node):
             f"with {self.wall_margin:.2f} m ({radius_cells} cells) wall subtraction mask."
         )
 
-    @staticmethod
-    def get_yaw_from_quaternion(q):
-        siny_cosp = 2.0 * (q.w * q.z + q.x * q.y)
-        cosy_cosp = 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
-        return math.atan2(siny_cosp, cosy_cosp)
-
     def apply_transform(self, x_array, y_array, transform):
-        yaw = self.get_yaw_from_quaternion(transform.transform.rotation)
+        yaw = quat_to_yaw(transform.transform.rotation)
         tx = transform.transform.translation.x
         ty = transform.transform.translation.y
         cos_y = math.cos(yaw)

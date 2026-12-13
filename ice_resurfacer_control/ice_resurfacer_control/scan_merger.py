@@ -7,6 +7,8 @@ from rclpy.node import Node
 from sensor_msgs.msg import LaserScan
 import tf2_ros
 
+from .geometry_utils import quat_to_yaw
+
 
 class ScanMergerNode(Node):
     def __init__(self):
@@ -64,11 +66,7 @@ class ScanMergerNode(Node):
         x_local = ranges * np.cos(angles)
         y_local = ranges * np.sin(angles)
 
-        q = trans.transform.rotation
-        yaw = math.atan2(
-            2.0 * (q.w * q.z + q.x * q.y),
-            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
-        )
+        yaw = quat_to_yaw(trans.transform.rotation)
         cos_y = math.cos(yaw)
         sin_y = math.sin(yaw)
         tx = trans.transform.translation.x
