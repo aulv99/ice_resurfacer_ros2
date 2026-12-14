@@ -2,6 +2,9 @@
 // UI VIEW SWITCHER & TOASTS
 // ==========================================
 function switchView(targetViewId, btnEl) {
+    if (targetViewId !== 'view-sequence' && typeof stopTeleop === 'function') {
+        stopTeleop();
+    }
     document.querySelectorAll('.view-section').forEach(view => {
         view.style.display = 'none';
     });
@@ -689,11 +692,13 @@ const cmdVelPub = new ROSLIB.Topic({
     messageType: 'geometry_msgs/Twist'
 });
 
-function publishTeleop(linear, angular) {
-    if (currentControlMode === 'AUTO') {
-        showToast('Manuaaliajo estetty: Järjestelmä on automaattitilassa.', 'warn');
-        return;
-    }
+const TELEOP_PUBLISH_MS = 100; // 10 Hz continuous dead-man command while held
+let teleopTimer = null;
+let teleopActiveBtn = null;
+let teleopCmd = { linear: 0.0, angular: 0.0 };
+const teleopPressedKeys = new Set();
+
+function sendCmdVel(linear, angular) {
     const twist = new ROSLIB.Message({
         linear: { x: linear, y: 0.0, z: 0.0 },
         angular: { x: 0.0, y: 0.0, z: angular }
@@ -701,10 +706,183 @@ function publishTeleop(linear, angular) {
     cmdVelPub.publish(twist);
 }
 
+function publishTeleop(linear, angular) {
+    if (currentControlMode === 'AUTO') {
+        showToast('Manuaaliajo estetty: Järjestelmä on automaattitilassa.', 'warn');
+        return;
+    }
+    sendCmdVel(linear, angular);
+}
+
+function startTeleop(linear, angular, btnEl = null) {
+    if (currentControlMode !== 'MANUAL') {
+        showToast('Manuaaliajo estetty: Järjestelmä on automaattitilassa.', 'warn');
+        return;
+    }
+    if (teleopActiveBtn && teleopActiveBtn !== btnEl) {
+        teleopActiveBtn.classList.remove('teleop-active');
+    }
+    teleopActiveBtn = btnEl;
+    if (teleopActiveBtn) {
+        teleopActiveBtn.classList.add('teleop-active');
+    }
+
+    teleopCmd = { linear, angular };
+    sendCmdVel(linear, angular);
+
+    if (linear === 0.0 && angular === 0.0) {
+        if (teleopTimer !== null) {
+            clearInterval(teleopTimer);
+            teleopTimer = null;
+        }
+        return;
+    }
+
+    if (teleopTimer === null) {
+        teleopTimer = setInterval(() => {
+            if (currentControlMode !== 'MANUAL') {
+                stopTeleop();
+                return;
+            }
+            sendCmdVel(teleopCmd.linear, teleopCmd.angular);
+        }, TELEOP_PUBLISH_MS);
+    }
+}
+
+function stopTeleop(forcePublish = false) {
+    const wasActive = teleopTimer !== null || teleopActiveBtn !== null || teleopPressedKeys.size > 0;
+    if (teleopTimer !== null) {
+        clearInterval(teleopTimer);
+        teleopTimer = null;
+    }
+    if (teleopActiveBtn) {
+        teleopActiveBtn.classList.remove('teleop-active');
+        teleopActiveBtn = null;
+    }
+    teleopPressedKeys.clear();
+    teleopCmd = { linear: 0.0, angular: 0.0 };
+    if (wasActive || forcePublish) {
+        sendCmdVel(0.0, 0.0);
+    }
+}
+
+function isSequenceViewVisible() {
+    const seqView = document.getElementById('view-sequence');
+    return Boolean(seqView && seqView.style.display !== 'none');
+}
+
+function updateKeyboardTeleop() {
+    if (currentControlMode !== 'MANUAL' || !isSequenceViewVisible()) {
+        stopTeleop();
+        return;
+    }
+    const fwd   = teleopPressedKeys.has('w') || teleopPressedKeys.has('arrowup');
+    const rev   = teleopPressedKeys.has('s') || teleopPressedKeys.has('arrowdown');
+    const left  = teleopPressedKeys.has('a') || teleopPressedKeys.has('arrowleft');
+    const right = teleopPressedKeys.has('d') || teleopPressedKeys.has('arrowright');
+
+    let lin = 0.0;
+    let ang = 0.0;
+    if (fwd && !rev) {
+        lin = 1.0;
+        if (left && !right) ang = 0.28;
+        else if (right && !left) ang = -0.28;
+    } else if (rev && !fwd) {
+        lin = -0.7;
+        if (left && !right) ang = -0.19;
+        else if (right && !left) ang = 0.19;
+    } else if (left && !right) {
+        lin = 0.5;
+        ang = 0.14;
+    } else if (right && !left) {
+        lin = 0.5;
+        ang = -0.14;
+    }
+
+    if (lin === 0.0 && ang === 0.0) {
+        stopTeleop(true);
+    } else {
+        startTeleop(lin, ang, null);
+    }
+}
+
+function initTeleopControls() {
+    const buttons = document.querySelectorAll('#teleop-grid .teleop-btn');
+    buttons.forEach(btn => {
+        const lin = parseFloat(btn.dataset.lin || '0');
+        const ang = parseFloat(btn.dataset.ang || '0');
+        const isStopBtn = (lin === 0.0 && ang === 0.0);
+
+        btn.addEventListener('pointerdown', (e) => {
+            if (btn.disabled) return;
+            e.preventDefault();
+            if (isStopBtn) {
+                stopTeleop(true);
+                return;
+            }
+            if (btn.setPointerCapture) {
+                try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+            }
+            startTeleop(lin, ang, btn);
+        });
+
+        const release = (e) => {
+            if (teleopActiveBtn === btn) {
+                if (btn.releasePointerCapture && e.pointerId !== undefined) {
+                    try { btn.releasePointerCapture(e.pointerId); } catch (_) {}
+                }
+                stopTeleop(true);
+            }
+        };
+
+        btn.addEventListener('pointerup', release);
+        btn.addEventListener('pointercancel', release);
+        btn.addEventListener('lostpointercapture', release);
+        btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    });
+
+    const teleopKeys = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
+    window.addEventListener('keydown', (e) => {
+        if (currentControlMode !== 'MANUAL' || !isSequenceViewVisible()) return;
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+        const key = e.key.toLowerCase();
+        if (key === ' ') {
+            e.preventDefault();
+            stopTeleop(true);
+            return;
+        }
+        if (!teleopKeys.has(key)) return;
+        e.preventDefault();
+        if (!teleopPressedKeys.has(key)) {
+            teleopPressedKeys.add(key);
+            updateKeyboardTeleop();
+        }
+    });
+
+    window.addEventListener('keyup', (e) => {
+        const key = e.key.toLowerCase();
+        if (teleopPressedKeys.delete(key)) {
+            updateKeyboardTeleop();
+        }
+    });
+
+    // Dead-man safety: always halt if browser loses focus or tab is hidden
+    window.addEventListener('blur', () => stopTeleop());
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) stopTeleop();
+    });
+}
+
 function setControlMode(mode) {
     if (mode === 'MANUAL' && currentOperationState !== 'IDLE' && currentOperationState !== 'HALTED') {
         showToast('Pysäytä jäänajo vaihtaaksesi manuaalitilaan.', 'warn');
         return;
+    }
+
+    if (mode === 'AUTO') {
+        stopTeleop();
     }
 
     currentControlMode = mode;
@@ -1356,6 +1534,7 @@ setInterval(() => {
 // BOOT INITIALIZATION
 // ==========================================
 window.onload = () => {
+    initTeleopControls();
     setControlMode('MANUAL');
     initBlankRinkCoverage();
     drawRinkOverlay();

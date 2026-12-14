@@ -902,6 +902,27 @@ button:active { filter: brightness(0.95); }
     display: flex;
     align-items: center;
     justify-content: center;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.teleop-stop-btn {
+    background-color: #8d001c;
+    color: #fff;
+}
+
+.teleop-btn.teleop-active {
+    background-color: #00E676;
+    color: #111;
+    transform: scale(0.95);
+}
+
+.teleop-hint {
+    text-align: center;
+    font-size: 0.82rem;
+    color: #888;
+    margin-top: 8px;
 }
 
 button:disabled {

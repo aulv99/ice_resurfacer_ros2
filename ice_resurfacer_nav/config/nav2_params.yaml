@@ -146,13 +146,14 @@ local_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 2.3         # Cost > 0 at r_circ=2.77m (eliminates computeCircumscribedCost error)
         inflation_radius: 3.0
+      always_send_full_costmap: True     # Ensures RViz always receives full OccupancyGrid even when subscribing late
 
 # 3. THE GLOBAL COSTMAP (For the Planner)
 global_costmap:
   global_costmap:
     ros__parameters:
       update_frequency: 1.0
-      publish_frequency: 1.0
+      publish_frequency: 0.5
       global_frame: map               # CHANGED FROM 'odom'
       robot_base_frame: base_link
       use_sim_time: True
@@ -183,6 +184,7 @@ global_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 1.4
         inflation_radius: 4.0
+      always_send_full_costmap: True     # Ensures RViz always receives full OccupancyGrid (only sent when subscribed)
 
 collision_monitor:
   ros__parameters:

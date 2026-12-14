@@ -1,9 +1,9 @@
 import os
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription, DeclareLaunchArgument
+from launch.actions import IncludeLaunchDescription, DeclareLaunchArgument, ExecuteProcess, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import Command, LaunchConfiguration
+from launch.substitutions import Command, LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch.substitutions import PathJoinSubstitution
 from launch_ros.substitutions import FindPackageShare
@@ -21,12 +21,46 @@ def generate_launch_description():
     else:
         os.environ['GZ_SIM_RESOURCE_PATH'] = gazebo_resource_path
 
-    # GAZEBO SIMULATION (Running headless with '-s')
+    clean_gui = LaunchConfiguration('clean_gui')
+    declare_clean_gui = DeclareLaunchArgument(
+        'clean_gui',
+        default_value='true',
+        description='Use minimal uncluttered Gazebo GUI config (set false for full editor toolbar)',
+    )
+
+    world_file = os.path.join(pkg_ice_gazebo, 'worlds', 'icehall_260622.sdf')
+    gui_config_file = os.path.join(pkg_ice_gazebo, 'config', 'demo_gui.config')
+    gz_args_expr = PythonExpression([
+        "'-r --gui-config " + gui_config_file + " " + world_file + "' if '",
+        clean_gui,
+        "'.lower() == 'true' else '-r " + world_file + "'",
+    ])
+
+    # GAZEBO SIMULATION
     gazebo = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(pkg_ros_gz_sim, 'launch', 'gz_sim.launch.py')
         ),
-        launch_arguments={'gz_args': ' -r ' + os.path.join(pkg_ice_gazebo, 'worlds', 'icehall_260622.sdf')}.items(),
+        launch_arguments={'gz_args': gz_args_expr}.items(),
+    )
+
+    # Preset elevated wide follow camera offset for Gazebo CameraTracking
+    # (applies whenever you right-click ice_resurfacer -> Follow)
+    set_gazebo_follow_offset = TimerAction(
+        period=6.0,
+        actions=[
+            ExecuteProcess(
+                cmd=[
+                    'gz', 'service',
+                    '-s', '/gui/follow/offset',
+                    '--reqtype', 'gz.msgs.Vector3d',
+                    '--reptype', 'gz.msgs.Boolean',
+                    '--timeout', '5000',
+                    '--req', 'x: -10.0, y: 0.0, z: 10.0',
+                ],
+                output='screen',
+            )
+        ],
     )
 
     # ROBOT DESCRIPTION
@@ -192,7 +226,9 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        declare_clean_gui,
         gazebo,
+        set_gazebo_follow_offset,
         robot_state_publisher,
         spawn_entity,
         sensor_bridge,

@@ -291,19 +291,20 @@
 
             <!-- TELEOP CONTROLS -->
             <div style="text-align: center; font-size: 1.2rem; margin-bottom: 15px;">Manuaaliajo</div>
-            <div class="teleop-grid">
-                <button class="teleop-btn" onclick="publishTeleop(1.0, 1.0)">↖</button>
-                <button class="teleop-btn" onclick="publishTeleop(1.0, 0.0)">↑</button>
-                <button class="teleop-btn" onclick="publishTeleop(1.0, -1.0)">↗</button>
+            <div class="teleop-grid" id="teleop-grid">
+                <button class="teleop-btn" data-lin="1.0"  data-ang="0.28"  title="Eteen vasemmalle">↖</button>
+                <button class="teleop-btn" data-lin="1.0"  data-ang="0.0"   title="Eteen">↑</button>
+                <button class="teleop-btn" data-lin="1.0"  data-ang="-0.28" title="Eteen oikealle">↗</button>
 
-                <button class="teleop-btn" onclick="publishTeleop(0.0, 1.0)">←</button>
-                <button class="teleop-btn" onclick="publishTeleop(0.0, 0.0)" style="background-color: #8d001c; color: #fff;">■</button>
-                <button class="teleop-btn" onclick="publishTeleop(0.0, -1.0)">→</button>
+                <button class="teleop-btn" data-lin="0.5"  data-ang="0.14"  title="Hidas käännös vasemmalle">←</button>
+                <button class="teleop-btn teleop-stop-btn" data-lin="0.0" data-ang="0.0" title="Pysäytä">■</button>
+                <button class="teleop-btn" data-lin="0.5"  data-ang="-0.14" title="Hidas käännös oikealle">→</button>
 
-                <button class="teleop-btn" onclick="publishTeleop(-1.0, -1.0)">↙</button>
-                <button class="teleop-btn" onclick="publishTeleop(-1.0, 0.0)">↓</button>
-                <button class="teleop-btn" onclick="publishTeleop(-1.0, 1.0)">↘</button>
+                <button class="teleop-btn" data-lin="-0.7" data-ang="-0.19" title="Taakse vasemmalle">↙</button>
+                <button class="teleop-btn" data-lin="-0.7" data-ang="0.0"   title="Taakse">↓</button>
+                <button class="teleop-btn" data-lin="-0.7" data-ang="0.19"  title="Taakse oikealle">↘</button>
             </div>
+            <div class="teleop-hint">Pidä painiketta pohjassa tai käytä WASD / nuolinäppäimiä</div>
         </div>
     </div>
 

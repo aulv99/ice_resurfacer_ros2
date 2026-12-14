@@ -7,7 +7,7 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 
-install(DIRECTORY worlds launch meshes materials 
+install(DIRECTORY worlds launch meshes materials config
   DESTINATION share/${PROJECT_NAME}
 )
 
